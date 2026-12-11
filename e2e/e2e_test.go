@@ -1,0 +1,156 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/DuglasAVI/home-scheduler/internal/auth"
+	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+	"github.com/DuglasAVI/home-scheduler/internal/httpapi"
+	"github.com/DuglasAVI/home-scheduler/internal/testdb"
+	"github.com/DuglasAVI/home-scheduler/web"
+	playwright "github.com/mxschmitt/playwright-go"
+	"net/http/httptest"
+)
+
+var screenshotDir string
+
+func TestMain(m *testing.M) {
+	if err := playwright.Install(&playwright.RunOptions{Browsers: []string{"chromium"}, OnlyInstallShell: true}); err != nil {
+		panic(fmt.Sprintf("install Playwright: %v", err))
+	}
+	screenshotDir = os.Getenv("E2E_SCREENSHOT_DIR")
+	os.Exit(m.Run())
+}
+
+func TestFamilyCalendarJourney(t *testing.T) {
+	database, _ := testdb.New(t)
+	static, err := web.Dist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(httpapi.New(auth.NewService(database), calendar.NewService(database), database, static, false))
+	defer server.Close()
+	pw, err := playwright.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pw.Stop()
+	browser, err := pw.Chromium.Launch(playwright.BrowserTypeLaunchOptions{Headless: playwright.Bool(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	context, err := browser.NewContext(playwright.BrowserNewContextOptions{Viewport: &playwright.Size{Width: 1440, Height: 1000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer context.Close()
+	page, err := context.NewPage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var consoleErrors []string
+	page.OnConsole(func(message playwright.ConsoleMessage) {
+		if message.Type() == "error" {
+			consoleErrors = append(consoleErrors, message.Text())
+		}
+	})
+	page.OnPageError(func(err error) { consoleErrors = append(consoleErrors, err.Error()) })
+	if _, err = page.Goto(server.URL); err != nil {
+		t.Fatal(err)
+	}
+	click(t, page, "Регистрация")
+	fillLabel(t, page, "Имя", "Семья Тест")
+	fillLabel(t, page, "Пароль", "password123")
+	click(t, page, "Создать аккаунт")
+	click(t, page, "Создать", true)
+	visible(t, page.Locator(".wordmark"))
+	click(t, page, "Добавить", true)
+	fillLabel(t, page, "Название", "Купить молоко")
+	fillLabel(t, page, "Заметка", "Два литра и хлеб")
+	click(t, page, "Сохранить")
+	visible(t, page.Locator(".sticker").First())
+	screenshot(t, page, "desktop-week.png")
+
+	page.GetByRole("button", playwright.PageGetByRoleOptions{Name: "Изменить: Купить молоко"}).Click()
+	fillLabel(t, page, "Название", "Купить молоко и хлеб")
+	if _, err := page.GetByLabel("Статус").SelectOption(playwright.SelectOptionValues{Values: &[]string{"done"}}); err != nil {
+		t.Fatal(err)
+	}
+	click(t, page, "Сохранить")
+	visible(t, page.GetByText("Купить молоко и хлеб", playwright.PageGetByTextOptions{Exact: playwright.Bool(true)}).First())
+	page.GetByRole("button", playwright.PageGetByRoleOptions{Name: "Изменить: Купить молоко и хлеб"}).Click()
+	click(t, page, "Показать историю изменений")
+	visible(t, page.GetByText("создал(а)", playwright.PageGetByTextOptions{Exact: playwright.Bool(false)}).First())
+	click(t, page, "Закрыть")
+
+	click(t, page, "Месяц", true)
+	visible(t, page.Locator(".month-grid"))
+	click(t, page, "Неделя", true)
+	if err := page.SetViewportSize(375, 812); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, page.Locator(".week-grid"))
+	overflow, err := page.Evaluate("document.documentElement.scrollWidth > window.innerWidth")
+	if err != nil || overflow == true {
+		t.Fatalf("horizontal mobile overflow: %#v, %v", overflow, err)
+	}
+	screenshot(t, page, "mobile-week.png")
+	if err := page.SetViewportSize(1440, 1000); err != nil {
+		t.Fatal(err)
+	}
+
+	click(t, page, "Настройки")
+	click(t, page, "Создать код подключения")
+	visible(t, page.Locator(".secret-code output").Last())
+	click(t, page, "Закрыть")
+	click(t, page, "Выйти")
+	fillLabel(t, page, "Имя", "Семья Тест")
+	fillLabel(t, page, "Пароль", "password123")
+	click(t, page, "Войти", true)
+	visible(t, page.GetByText("Купить молоко и хлеб", playwright.PageGetByTextOptions{Exact: playwright.Bool(true)}).First())
+	if len(consoleErrors) != 0 {
+		t.Fatalf("browser console errors: %#v", consoleErrors)
+	}
+}
+
+func click(t *testing.T, page playwright.Page, name string, exact ...bool) {
+	t.Helper()
+	isExact := len(exact) > 0 && exact[0]
+	if err := page.GetByRole("button", playwright.PageGetByRoleOptions{Name: name, Exact: playwright.Bool(isExact)}).Click(); err != nil {
+		t.Fatalf("click %q: %v", name, err)
+	}
+}
+
+func fillLabel(t *testing.T, page playwright.Page, label, value string) {
+	t.Helper()
+	if err := page.GetByLabel(label, playwright.PageGetByLabelOptions{Exact: playwright.Bool(true)}).Fill(value); err != nil {
+		t.Fatalf("fill %q: %v", label, err)
+	}
+}
+
+func visible(t *testing.T, locator playwright.Locator) {
+	t.Helper()
+	if err := locator.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateVisible, Timeout: playwright.Float(15000)}); err != nil {
+		t.Fatalf("element is not visible: %v", err)
+	}
+}
+
+func screenshot(t *testing.T, page playwright.Page, name string) {
+	t.Helper()
+	if screenshotDir == "" {
+		return
+	}
+	if err := os.MkdirAll(screenshotDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(screenshotDir, name)
+	if _, err := page.Screenshot(playwright.PageScreenshotOptions{Path: playwright.String(path), FullPage: playwright.Bool(true)}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -1,0 +1,127 @@
+package calendar
+
+import (
+	"context"
+	"strings"
+	"time"
+)
+
+type Store interface {
+	FamiliesByUser(ctx context.Context, userID int64) ([]Family, error)
+	FamilyForUser(ctx context.Context, familyID, userID int64) (Family, error)
+	CreateFamily(ctx context.Context, userID int64, name, timezone string) (Family, error)
+	CreateInvite(ctx context.Context, familyID, userID int64) (string, error)
+	JoinFamily(ctx context.Context, userID int64, code string) (Family, error)
+	ListEntries(ctx context.Context, familyID int64, from, to string) ([]Entry, error)
+	CreateEntry(ctx context.Context, familyID, userID int64, in EntryInput) (Entry, error)
+	UpdateEntry(ctx context.Context, familyID, entryID, userID int64, in EntryInput) (Entry, error)
+	DeleteEntry(ctx context.Context, familyID, entryID, userID int64, version int) error
+	EntryHistory(ctx context.Context, familyID, entryID int64) ([]Revision, error)
+	UpdateFamily(ctx context.Context, familyID int64, name, timezone, background string) (Family, error)
+}
+
+type Service struct {
+	store Store
+}
+
+func NewService(store Store) *Service {
+	return &Service{store: store}
+}
+
+func (s *Service) Families(ctx context.Context, userID int64) ([]Family, error) {
+	return s.store.FamiliesByUser(ctx, userID)
+}
+
+func (s *Service) Family(ctx context.Context, familyID, userID int64) (Family, error) {
+	return s.store.FamilyForUser(ctx, familyID, userID)
+}
+
+func (s *Service) CreateFamily(ctx context.Context, userID int64, name, timezone string) (Family, error) {
+	name = strings.TrimSpace(name)
+	if timezone == "" {
+		timezone = "Europe/Moscow"
+	}
+	if err := ValidateFamily(name, timezone, "metal"); err != nil {
+		return Family{}, err
+	}
+	return s.store.CreateFamily(ctx, userID, name, timezone)
+}
+
+func (s *Service) Invite(ctx context.Context, familyID, userID int64) (string, error) {
+	if _, err := s.store.FamilyForUser(ctx, familyID, userID); err != nil {
+		return "", err
+	}
+	return s.store.CreateInvite(ctx, familyID, userID)
+}
+
+func (s *Service) Join(ctx context.Context, userID int64, code string) (Family, error) {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if len(code) < 8 || len(code) > 32 {
+		return Family{}, ErrValidation
+	}
+	return s.store.JoinFamily(ctx, userID, code)
+}
+
+func (s *Service) Entries(ctx context.Context, familyID, userID int64, from, to string) ([]Entry, error) {
+	if _, err := s.store.FamilyForUser(ctx, familyID, userID); err != nil {
+		return nil, err
+	}
+	if _, err := timeParseDate(from); err != nil {
+		return nil, ErrValidation
+	}
+	if _, err := timeParseDate(to); err != nil {
+		return nil, ErrValidation
+	}
+	return s.store.ListEntries(ctx, familyID, from, to)
+}
+
+func (s *Service) CreateEntry(ctx context.Context, familyID, userID int64, in EntryInput) (Entry, error) {
+	if _, err := s.store.FamilyForUser(ctx, familyID, userID); err != nil {
+		return Entry{}, err
+	}
+	if err := ValidateEntry(&in); err != nil {
+		return Entry{}, err
+	}
+	return s.store.CreateEntry(ctx, familyID, userID, in)
+}
+
+func (s *Service) UpdateEntry(ctx context.Context, familyID, entryID, userID int64, in EntryInput) (Entry, error) {
+	if _, err := s.store.FamilyForUser(ctx, familyID, userID); err != nil {
+		return Entry{}, err
+	}
+	if in.Version < 1 {
+		return Entry{}, ErrConflict
+	}
+	if err := ValidateEntry(&in); err != nil {
+		return Entry{}, err
+	}
+	return s.store.UpdateEntry(ctx, familyID, entryID, userID, in)
+}
+
+func (s *Service) DeleteEntry(ctx context.Context, familyID, entryID, userID int64, version int) error {
+	if _, err := s.store.FamilyForUser(ctx, familyID, userID); err != nil {
+		return err
+	}
+	return s.store.DeleteEntry(ctx, familyID, entryID, userID, version)
+}
+
+func (s *Service) History(ctx context.Context, familyID, entryID, userID int64) ([]Revision, error) {
+	if _, err := s.store.FamilyForUser(ctx, familyID, userID); err != nil {
+		return nil, err
+	}
+	return s.store.EntryHistory(ctx, familyID, entryID)
+}
+
+func (s *Service) UpdateFamily(ctx context.Context, familyID, userID int64, name, timezone, background string) (Family, error) {
+	if _, err := s.store.FamilyForUser(ctx, familyID, userID); err != nil {
+		return Family{}, err
+	}
+	if err := ValidateFamily(name, timezone, background); err != nil {
+		return Family{}, err
+	}
+	return s.store.UpdateFamily(ctx, familyID, name, timezone, background)
+}
+
+func timeParseDate(value string) (any, error) {
+	return time.Parse("2006-01-02", value)
+}

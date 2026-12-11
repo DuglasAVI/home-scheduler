@@ -1,0 +1,17 @@
+# Fragment showing how the existing life-energy Caddy joins the shared edge network.
+# Merge it manually; do not replace the project's other services or networks.
+services:
+  caddy:
+    networks:
+      - default
+      - scheduler_edge
+    volumes:
+      - /opt/home-scheduler/deploy/certs:/etc/caddy/certs:ro
+      - /opt/home-scheduler/deploy/acme:/srv/acme:ro
+    environment:
+      SCHEDULER_IP: ${SCHEDULER_IP}
+
+networks:
+  scheduler_edge:
+    name: home_scheduler_edge
+    external: true

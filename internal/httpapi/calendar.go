@@ -1,0 +1,165 @@
+package httpapi
+
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/DuglasAVI/home-scheduler/internal/auth"
+	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+)
+
+func (s *Server) families(w http.ResponseWriter, r *http.Request, user auth.User) {
+	families, err := s.calendar.Families(r.Context(), user.ID)
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"families": families})
+}
+
+type familyRequest struct {
+	Name       string `json:"name"`
+	Timezone   string `json:"timezone"`
+	Background string `json:"background"`
+}
+
+func (s *Server) createFamily(w http.ResponseWriter, r *http.Request, user auth.User) {
+	var request familyRequest
+	if !decode(w, r, &request) {
+		return
+	}
+	family, err := s.calendar.CreateFamily(r.Context(), user.ID, request.Name, request.Timezone)
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"family": family})
+}
+
+func (s *Server) joinFamily(w http.ResponseWriter, r *http.Request, user auth.User) {
+	var request struct {
+		Code string `json:"code"`
+	}
+	if !decode(w, r, &request) {
+		return
+	}
+	family, err := s.calendar.Join(r.Context(), user.ID, request.Code)
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"family": family})
+}
+
+func (s *Server) updateFamily(w http.ResponseWriter, r *http.Request, user auth.User) {
+	familyID, ok := pathID(r, "familyID")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "некорректная семья")
+		return
+	}
+	var request familyRequest
+	if !decode(w, r, &request) {
+		return
+	}
+	family, err := s.calendar.UpdateFamily(r.Context(), familyID, user.ID, request.Name, request.Timezone, request.Background)
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"family": family})
+}
+
+func (s *Server) createInvite(w http.ResponseWriter, r *http.Request, user auth.User) {
+	familyID, ok := pathID(r, "familyID")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "некорректная семья")
+		return
+	}
+	code, err := s.calendar.Invite(r.Context(), familyID, user.ID)
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"code": code})
+}
+
+func (s *Server) listEntries(w http.ResponseWriter, r *http.Request, user auth.User) {
+	familyID, ok := pathID(r, "familyID")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "некорректная семья")
+		return
+	}
+	entries, err := s.calendar.Entries(r.Context(), familyID, user.ID, r.URL.Query().Get("from"), r.URL.Query().Get("to"))
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (s *Server) createEntry(w http.ResponseWriter, r *http.Request, user auth.User) {
+	familyID, ok := pathID(r, "familyID")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "некорректная семья")
+		return
+	}
+	var input calendar.EntryInput
+	if !decode(w, r, &input) {
+		return
+	}
+	entry, err := s.calendar.CreateEntry(r.Context(), familyID, user.ID, input)
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"entry": entry})
+}
+
+func (s *Server) updateEntry(w http.ResponseWriter, r *http.Request, user auth.User) {
+	familyID, familyOK := pathID(r, "familyID")
+	entryID, entryOK := pathID(r, "entryID")
+	if !familyOK || !entryOK {
+		writeError(w, http.StatusBadRequest, "некорректная запись")
+		return
+	}
+	var input calendar.EntryInput
+	if !decode(w, r, &input) {
+		return
+	}
+	entry, err := s.calendar.UpdateEntry(r.Context(), familyID, entryID, user.ID, input)
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entry": entry})
+}
+
+func (s *Server) deleteEntry(w http.ResponseWriter, r *http.Request, user auth.User) {
+	familyID, familyOK := pathID(r, "familyID")
+	entryID, entryOK := pathID(r, "entryID")
+	version, err := strconv.Atoi(r.URL.Query().Get("version"))
+	if !familyOK || !entryOK || err != nil {
+		writeError(w, http.StatusBadRequest, "некорректная запись")
+		return
+	}
+	if err := s.calendar.DeleteEntry(r.Context(), familyID, entryID, user.ID, version); err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) entryHistory(w http.ResponseWriter, r *http.Request, user auth.User) {
+	familyID, familyOK := pathID(r, "familyID")
+	entryID, entryOK := pathID(r, "entryID")
+	if !familyOK || !entryOK {
+		writeError(w, http.StatusBadRequest, "некорректная запись")
+		return
+	}
+	history, err := s.calendar.History(r.Context(), familyID, entryID, user.ID)
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revisions": history})
+}

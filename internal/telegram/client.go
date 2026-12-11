@@ -1,0 +1,123 @@
+package telegram
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+type Client struct {
+	token      string
+	baseURL    string
+	httpClient *http.Client
+}
+
+func NewClient(token, baseURL string) *Client {
+	if baseURL == "" {
+		baseURL = "https://api.telegram.org"
+	}
+	return &Client{token: token, baseURL: strings.TrimRight(baseURL, "/"), httpClient: &http.Client{Timeout: 45 * time.Second}}
+}
+
+func (c *Client) WithHTTPClient(client *http.Client) *Client {
+	c.httpClient = client
+	return c
+}
+
+type apiResponse struct {
+	OK          bool            `json:"ok"`
+	Description string          `json:"description"`
+	ErrorCode   int             `json:"error_code"`
+	Parameters  *apiParameters  `json:"parameters,omitempty"`
+	Result      json.RawMessage `json:"result"`
+}
+
+type apiParameters struct {
+	RetryAfter int `json:"retry_after"`
+}
+
+type APIError struct {
+	Code        int
+	Description string
+	RetryAfter  time.Duration
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("telegram API error %d: %s", e.Code, e.Description)
+}
+
+func (c *Client) call(ctx context.Context, method string, request, result any) error {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	// Do not include the constructed URL in errors: it contains the bot token.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/bot"+c.token+"/"+method, bytes.NewReader(body))
+	if err != nil {
+		return errors.New("create Telegram request")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return errors.New("Telegram request failed")
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return errors.New("read Telegram response")
+	}
+	var decoded apiResponse
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return errors.New("invalid Telegram response")
+	}
+	if !decoded.OK {
+		apiErr := &APIError{Code: decoded.ErrorCode, Description: decoded.Description}
+		if decoded.Parameters != nil {
+			apiErr.RetryAfter = time.Duration(decoded.Parameters.RetryAfter) * time.Second
+		}
+		return apiErr
+	}
+	if result != nil && len(decoded.Result) > 0 {
+		return json.Unmarshal(decoded.Result, result)
+	}
+	return nil
+}
+
+type Update struct {
+	UpdateID int64    `json:"update_id"`
+	Message  *Message `json:"message,omitempty"`
+}
+
+type Message struct {
+	ID   int64  `json:"message_id"`
+	Text string `json:"text"`
+	Chat Chat   `json:"chat"`
+}
+
+type Chat struct {
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
+	Type  string `json:"type"`
+}
+
+func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error) {
+	var updates []Update
+	err := c.call(ctx, "getUpdates", map[string]any{
+		"offset": offset, "timeout": 25, "allowed_updates": []string{"message"},
+	}, &updates)
+	return updates, err
+}
+
+func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) (int64, error) {
+	var message Message
+	err := c.call(ctx, "sendMessage", map[string]any{
+		"chat_id": chatID, "text": text, "disable_web_page_preview": true,
+	}, &message)
+	return message.ID, err
+}

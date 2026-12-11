@@ -1,0 +1,62 @@
+package httpapi
+
+import (
+	"net/http"
+
+	"github.com/DuglasAVI/home-scheduler/internal/auth"
+)
+
+type credentialsRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+func (s *Server) register(w http.ResponseWriter, r *http.Request) {
+	var request credentialsRequest
+	if !decode(w, r, &request) {
+		return
+	}
+	user, token, err := s.auth.Register(r.Context(), request.Username, request.Password)
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	s.setSession(w, r, token)
+	writeJSON(w, http.StatusCreated, map[string]any{"user": user})
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var request credentialsRequest
+	if !decode(w, r, &request) {
+		return
+	}
+	user, token, err := s.auth.Login(r.Context(), request.Username, request.Password)
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	s.setSession(w, r, token)
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	if cookie, err := r.Cookie(sessionCookie); err == nil {
+		if err := s.auth.Logout(r.Context(), cookie.Value); err != nil {
+			s.serviceError(w, err)
+			return
+		}
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", HttpOnly: true, MaxAge: -1,
+		Secure: s.secure || r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https", SameSite: http.SameSiteLaxMode})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	var user *auth.User
+	if cookie, err := r.Cookie(sessionCookie); err == nil && cookie.Value != "" {
+		if resolved, resolveErr := s.auth.ResolveSession(r.Context(), cookie.Value); resolveErr == nil {
+			user = &resolved
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}

@@ -1,0 +1,28 @@
+# Add this block to the existing Caddyfile. Do not replace the life-energy block.
+# Mount the certificate and key into the existing Caddy container at these paths.
+# SCHEDULER_IP is the public VPS IP without a scheme.
+
+https://{$SCHEDULER_IP} {
+	encode zstd gzip
+	tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/privkey.pem
+	reverse_proxy scheduler:8080
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}
+
+http://{$SCHEDULER_IP} {
+	@acme path /.well-known/acme-challenge/*
+	handle @acme {
+		root * /srv/acme
+		file_server
+	}
+	handle {
+		redir https://{host}{uri} permanent
+	}
+}

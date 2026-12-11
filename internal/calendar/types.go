@@ -1,0 +1,66 @@
+package calendar
+
+import "encoding/json"
+
+type Family struct {
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Timezone   string `json:"timezone"`
+	Background string `json:"background"`
+	Role       string `json:"role"`
+}
+
+type Member struct {
+	UserID   int64  `json:"userId"`
+	Username string `json:"username"`
+	Role     string `json:"role"`
+	Color    string `json:"color"`
+}
+
+type Entry struct {
+	ID        int64  `json:"id"`
+	FamilyID  int64  `json:"familyId"`
+	Title     string `json:"title"`
+	Notes     string `json:"notes"`
+	EntryDate string `json:"entryDate"`
+	StartTime string `json:"startTime"`
+	Kind      string `json:"kind"`
+	Status    string `json:"status"`
+	Color     string `json:"color"`
+	Version   int    `json:"version"`
+	CreatedBy string `json:"createdBy"`
+	UpdatedBy string `json:"updatedBy"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+type EntryInput struct {
+	Title     string `json:"title"`
+	Notes     string `json:"notes"`
+	EntryDate string `json:"entryDate"`
+	StartTime string `json:"startTime"`
+	Kind      string `json:"kind"`
+	Status    string `json:"status"`
+	Color     string `json:"color"`
+	Version   int    `json:"version"`
+}
+
+type Revision struct {
+	ID        int64           `json:"id"`
+	Action    string          `json:"action"`
+	Actor     string          `json:"actor"`
+	CreatedAt string          `json:"createdAt"`
+	OldData   json.RawMessage `json:"oldData,omitempty"`
+	NewData   json.RawMessage `json:"newData,omitempty"`
+}
+
+type TelegramSettings struct {
+	ID            int64  `json:"id"`
+	ChatID        int64  `json:"chatId"`
+	Title         string `json:"title"`
+	DailyEnabled  bool   `json:"dailyEnabled"`
+	DailyTime     string `json:"dailyTime"`
+	WeeklyEnabled bool   `json:"weeklyEnabled"`
+	WeeklyTime    string `json:"weeklyTime"`
+	Timezone      string `json:"timezone"`
+	SkipEmpty     bool   `json:"skipEmpty"`
+}

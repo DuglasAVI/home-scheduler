@@ -1,0 +1,210 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+)
+
+type Publication struct {
+	ID        int64
+	ChatRowID int64
+	FamilyID  int64
+	ChatID    int64
+	Kind      string
+	LocalDate string
+	Timezone  string
+	SkipEmpty bool
+	Attempts  int
+}
+
+func (p *Postgres) TelegramSettings(ctx context.Context, familyID int64) ([]calendar.TelegramSettings, error) {
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT id, chat_id, title, daily_enabled, daily_time, weekly_enabled, weekly_time, timezone, skip_empty
+		 FROM telegram_chats WHERE family_id=$1 ORDER BY id`, familyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	settings := []calendar.TelegramSettings{}
+	for rows.Next() {
+		var s calendar.TelegramSettings
+		if err := rows.Scan(&s.ID, &s.ChatID, &s.Title, &s.DailyEnabled, &s.DailyTime,
+			&s.WeeklyEnabled, &s.WeeklyTime, &s.Timezone, &s.SkipEmpty); err != nil {
+			return nil, err
+		}
+		settings = append(settings, s)
+	}
+	return settings, rows.Err()
+}
+
+func (p *Postgres) UpdateTelegramSettings(ctx context.Context, familyID int64, in calendar.TelegramSettings) error {
+	result, err := p.db.ExecContext(ctx,
+		`UPDATE telegram_chats SET daily_enabled=$3, daily_time=$4, weekly_enabled=$5, weekly_time=$6,
+		 timezone=$7, skip_empty=$8, updated_at=now() WHERE id=$1 AND family_id=$2`,
+		in.ID, familyID, in.DailyEnabled, in.DailyTime, in.WeeklyEnabled, in.WeeklyTime, in.Timezone, in.SkipEmpty)
+	if err != nil {
+		return err
+	}
+	count, _ := result.RowsAffected()
+	if count == 0 {
+		return calendar.ErrNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) CreateTelegramConnectCode(ctx context.Context, familyID, userID int64) (string, error) {
+	code, err := randomCode()
+	if err != nil {
+		return "", err
+	}
+	_, err = p.db.ExecContext(ctx,
+		`INSERT INTO telegram_connect_codes (family_id, code_hash, created_by, expires_at)
+		 VALUES ($1,$2,$3,now()+interval '15 minutes')`, familyID, codeHash(code), userID)
+	return code, err
+}
+
+func (p *Postgres) ConnectTelegramChat(ctx context.Context, code string, chatID int64, title string) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var familyID int64
+	err = tx.QueryRowContext(ctx,
+		`SELECT family_id FROM telegram_connect_codes WHERE code_hash=$1 AND used_at IS NULL AND expires_at>now()
+		 FOR UPDATE`, codeHash(code)).Scan(&familyID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return calendar.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx,
+		`INSERT INTO telegram_chats (family_id, chat_id, title) VALUES ($1,$2,$3)
+		 ON CONFLICT (chat_id) DO UPDATE SET family_id=EXCLUDED.family_id, title=EXCLUDED.title, updated_at=now()`,
+		familyID, chatID, title); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx,
+		`UPDATE telegram_connect_codes SET used_at=now() WHERE code_hash=$1`, codeHash(code)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (p *Postgres) EnabledTelegramChats(ctx context.Context) ([]calendar.TelegramSettings, error) {
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT id, chat_id, title, daily_enabled, daily_time, weekly_enabled, weekly_time, timezone, skip_empty
+		 FROM telegram_chats WHERE daily_enabled OR weekly_enabled`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var settings []calendar.TelegramSettings
+	for rows.Next() {
+		var s calendar.TelegramSettings
+		if err := rows.Scan(&s.ID, &s.ChatID, &s.Title, &s.DailyEnabled, &s.DailyTime,
+			&s.WeeklyEnabled, &s.WeeklyTime, &s.Timezone, &s.SkipEmpty); err != nil {
+			return nil, err
+		}
+		settings = append(settings, s)
+	}
+	return settings, rows.Err()
+}
+
+func (p *Postgres) CreatePublication(ctx context.Context, chatRowID int64, kind, localDate string) (bool, error) {
+	result, err := p.db.ExecContext(ctx,
+		`INSERT INTO publications (telegram_chat_id, kind, local_date) VALUES ($1,$2,$3)
+		 ON CONFLICT (telegram_chat_id, kind, local_date) DO NOTHING`, chatRowID, kind, localDate)
+	if err != nil {
+		return false, err
+	}
+	count, _ := result.RowsAffected()
+	return count == 1, nil
+}
+
+func (p *Postgres) ResetStaleSending(ctx context.Context) error {
+	_, err := p.db.ExecContext(ctx,
+		`UPDATE publications SET status='pending', next_attempt_at=now(), updated_at=now()
+		 WHERE status='sending' AND updated_at < now()-interval '2 minutes'`)
+	return err
+}
+
+func (p *Postgres) DuePublications(ctx context.Context, now time.Time) ([]Publication, error) {
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT p.id, p.telegram_chat_id, c.family_id, c.chat_id, p.kind, p.local_date, c.timezone, c.skip_empty, p.attempts
+		 FROM publications p JOIN telegram_chats c ON c.id=p.telegram_chat_id
+		 WHERE p.status='pending' AND p.next_attempt_at<=$1 AND p.attempts<5 ORDER BY p.id LIMIT 20`, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var jobs []Publication
+	for rows.Next() {
+		var job Publication
+		var date time.Time
+		if err := rows.Scan(&job.ID, &job.ChatRowID, &job.FamilyID, &job.ChatID, &job.Kind, &date,
+			&job.Timezone, &job.SkipEmpty, &job.Attempts); err != nil {
+			return nil, err
+		}
+		job.LocalDate = date.Format("2006-01-02")
+		jobs = append(jobs, job)
+	}
+	return jobs, rows.Err()
+}
+
+func (p *Postgres) MarkPublicationSending(ctx context.Context, id int64) error {
+	_, err := p.db.ExecContext(ctx,
+		`UPDATE publications SET status='sending', attempts=attempts+1, updated_at=now() WHERE id=$1`, id)
+	return err
+}
+
+func (p *Postgres) MarkPublicationSent(ctx context.Context, id int64, payload string, messageIDs []int64) error {
+	data, _ := json.Marshal(messageIDs)
+	_, err := p.db.ExecContext(ctx,
+		`UPDATE publications SET status='sent', payload=$2, message_ids=$3, last_error='', sent_at=now(), updated_at=now() WHERE id=$1`,
+		id, payload, data)
+	return err
+}
+
+func (p *Postgres) MarkPublicationSkipped(ctx context.Context, id int64, payload string) error {
+	_, err := p.db.ExecContext(ctx,
+		`UPDATE publications SET status='skipped', payload=$2, updated_at=now() WHERE id=$1`, id, payload)
+	return err
+}
+
+func (p *Postgres) MarkPublicationFailed(ctx context.Context, id int64, message string, retryAfter time.Duration, final bool) error {
+	status := "pending"
+	if final {
+		status = "failed"
+	}
+	_, err := p.db.ExecContext(ctx,
+		`UPDATE publications SET status=$2, last_error=$3, next_attempt_at=now()+$4, updated_at=now() WHERE id=$1`,
+		id, status, message, retryAfter)
+	return err
+}
+
+func (p *Postgres) WorkerState(ctx context.Context, key string) (int64, error) {
+	var value string
+	err := p.db.QueryRowContext(ctx, `SELECT value FROM worker_state WHERE key=$1`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(value, 10, 64)
+}
+
+func (p *Postgres) SetWorkerState(ctx context.Context, key string, value int64) error {
+	_, err := p.db.ExecContext(ctx,
+		`INSERT INTO worker_state (key,value,updated_at) VALUES ($1,$2,now())
+		 ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, key, strconv.FormatInt(value, 10))
+	return err
+}

@@ -1,0 +1,11 @@
+DROP TABLE IF EXISTS worker_state;
+DROP TABLE IF EXISTS publications;
+DROP TABLE IF EXISTS telegram_connect_codes;
+DROP TABLE IF EXISTS telegram_chats;
+DROP TABLE IF EXISTS entry_revisions;
+DROP TABLE IF EXISTS entries;
+DROP TABLE IF EXISTS family_invites;
+DROP TABLE IF EXISTS family_members;
+DROP TABLE IF EXISTS families;
+DROP TABLE IF EXISTS sessions;
+DROP TABLE IF EXISTS users;

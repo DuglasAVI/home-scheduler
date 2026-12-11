@@ -1,0 +1,216 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+	"github.com/DuglasAVI/home-scheduler/internal/store"
+)
+
+type Store interface {
+	EnabledTelegramChats(ctx context.Context) ([]calendar.TelegramSettings, error)
+	CreatePublication(ctx context.Context, chatRowID int64, kind, localDate string) (bool, error)
+	ResetStaleSending(ctx context.Context) error
+	DuePublications(ctx context.Context, now time.Time) ([]store.Publication, error)
+	MarkPublicationSending(ctx context.Context, id int64) error
+	MarkPublicationSent(ctx context.Context, id int64, payload string, messageIDs []int64) error
+	MarkPublicationSkipped(ctx context.Context, id int64, payload string) error
+	MarkPublicationFailed(ctx context.Context, id int64, message string, retryAfter time.Duration, final bool) error
+	ListEntries(ctx context.Context, familyID int64, from, to string) ([]calendar.Entry, error)
+	ConnectTelegramChat(ctx context.Context, code string, chatID int64, title string) error
+	WorkerState(ctx context.Context, key string) (int64, error)
+	SetWorkerState(ctx context.Context, key string, value int64) error
+}
+
+type Worker struct {
+	store     Store
+	client    *Client
+	publicURL string
+	log       *slog.Logger
+	now       func() time.Time
+}
+
+func NewWorker(store Store, client *Client, publicURL string) *Worker {
+	return &Worker{store: store, client: client, publicURL: publicURL, log: slog.Default(), now: time.Now}
+}
+
+// SetNow replaces the clock in deterministic integration tests.
+func (w *Worker) SetNow(now func() time.Time) {
+	w.now = now
+}
+
+func (w *Worker) Run(ctx context.Context) error {
+	if err := w.store.ResetStaleSending(ctx); err != nil {
+		return err
+	}
+	go w.pollLoop(ctx)
+	return w.scheduleLoop(ctx)
+}
+
+func (w *Worker) scheduleLoop(ctx context.Context) error {
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+	for {
+		w.RunOnce(ctx)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// RunOnce schedules and processes all publications due at the current instant.
+func (w *Worker) RunOnce(ctx context.Context) {
+	w.scheduleDue(ctx)
+	w.processDue(ctx)
+}
+
+func (w *Worker) scheduleDue(ctx context.Context) {
+	chats, err := w.store.EnabledTelegramChats(ctx)
+	if err != nil {
+		w.log.Error("list Telegram chats", "error", err)
+		return
+	}
+	for _, chat := range chats {
+		location, err := time.LoadLocation(chat.Timezone)
+		if err != nil {
+			w.log.Error("invalid chat timezone", "chat_id", chat.ChatID, "timezone", chat.Timezone)
+			continue
+		}
+		local := w.now().In(location)
+		date := local.Format("2006-01-02")
+		clock := local.Format("15:04")
+		if chat.DailyEnabled && clock >= chat.DailyTime {
+			if _, err := w.store.CreatePublication(ctx, chat.ID, "daily", date); err != nil {
+				w.log.Error("create daily publication", "error", err)
+			}
+		}
+		if chat.WeeklyEnabled && local.Weekday() == time.Monday && clock >= chat.WeeklyTime {
+			if _, err := w.store.CreatePublication(ctx, chat.ID, "weekly", date); err != nil {
+				w.log.Error("create weekly publication", "error", err)
+			}
+		}
+	}
+}
+
+func (w *Worker) processDue(ctx context.Context) {
+	jobs, err := w.store.DuePublications(ctx, w.now())
+	if err != nil {
+		w.log.Error("list due publications", "error", err)
+		return
+	}
+	for _, job := range jobs {
+		if err := w.process(ctx, job); err != nil {
+			w.log.Error("publish schedule", "publication_id", job.ID, "error", err)
+		}
+	}
+}
+
+func (w *Worker) process(ctx context.Context, job store.Publication) error {
+	if err := w.store.MarkPublicationSending(ctx, job.ID); err != nil {
+		return err
+	}
+	from := job.LocalDate
+	to := from
+	if job.Kind == "weekly" {
+		date, _ := time.Parse("2006-01-02", from)
+		to = date.AddDate(0, 0, 6).Format("2006-01-02")
+	}
+	entries, err := w.store.ListEntries(ctx, job.FamilyID, from, to)
+	if err != nil {
+		return w.fail(ctx, job, err)
+	}
+	text, err := FormatPublication(entries, job.Kind, job.LocalDate, w.publicURL)
+	if err != nil {
+		return w.fail(ctx, job, err)
+	}
+	if len(entries) == 0 && job.SkipEmpty {
+		return w.store.MarkPublicationSkipped(ctx, job.ID, text)
+	}
+	parts := SplitMessage(text, 3500)
+	ids := make([]int64, 0, len(parts))
+	for _, part := range parts {
+		id, err := w.client.SendMessage(ctx, job.ChatID, part)
+		if err != nil {
+			return w.fail(ctx, job, err)
+		}
+		ids = append(ids, id)
+	}
+	return w.store.MarkPublicationSent(ctx, job.ID, text, ids)
+}
+
+func (w *Worker) fail(ctx context.Context, job store.Publication, err error) error {
+	retry := time.Minute << min(job.Attempts, 4)
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
+		retry = apiErr.RetryAfter
+	}
+	final := job.Attempts+1 >= 5
+	// Permanent client errors will not be fixed by another request.
+	if errors.As(err, &apiErr) && apiErr.Code >= 400 && apiErr.Code < 500 && apiErr.Code != 429 {
+		final = true
+	}
+	if markErr := w.store.MarkPublicationFailed(ctx, job.ID, err.Error(), retry, final); markErr != nil {
+		return markErr
+	}
+	return err
+}
+
+func (w *Worker) pollLoop(ctx context.Context) {
+	offset, err := w.store.WorkerState(ctx, "telegram_update_offset")
+	if err != nil {
+		w.log.Error("read Telegram offset", "error", err)
+	}
+	for ctx.Err() == nil {
+		updates, err := w.client.GetUpdates(ctx, offset)
+		if err != nil {
+			if ctx.Err() == nil {
+				w.log.Error("poll Telegram", "error", err)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(3 * time.Second):
+				}
+			}
+			continue
+		}
+		for _, update := range updates {
+			offset = update.UpdateID + 1
+			w.handleUpdate(ctx, update)
+			if err := w.store.SetWorkerState(ctx, "telegram_update_offset", offset); err != nil {
+				w.log.Error("save Telegram offset", "error", err)
+			}
+		}
+	}
+}
+
+func (w *Worker) handleUpdate(ctx context.Context, update Update) {
+	if update.Message == nil {
+		return
+	}
+	fields := strings.Fields(update.Message.Text)
+	if len(fields) != 2 || !strings.HasPrefix(fields[0], "/connect") {
+		return
+	}
+	chat := update.Message.Chat
+	err := w.store.ConnectTelegramChat(ctx, fields[1], chat.ID, chat.Title)
+	text := "Чат подключён. Настройте публикации в семейном календаре."
+	if err != nil {
+		text = "Код не найден, уже использован или истёк. Создайте новый код в веб-приложении."
+	}
+	if _, sendErr := w.client.SendMessage(ctx, chat.ID, text); sendErr != nil {
+		w.log.Error("confirm Telegram connection", "error", sendErr)
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

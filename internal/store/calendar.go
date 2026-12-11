@@ -1,0 +1,320 @@
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base32"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+)
+
+func (p *Postgres) FamiliesByUser(ctx context.Context, userID int64) ([]calendar.Family, error) {
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT f.id, f.name, f.timezone, f.background, m.role FROM families f
+		 JOIN family_members m ON m.family_id = f.id WHERE m.user_id = $1 ORDER BY f.id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	families := []calendar.Family{}
+	for rows.Next() {
+		var f calendar.Family
+		if err := rows.Scan(&f.ID, &f.Name, &f.Timezone, &f.Background, &f.Role); err != nil {
+			return nil, err
+		}
+		families = append(families, f)
+	}
+	return families, rows.Err()
+}
+
+func (p *Postgres) FamilyForUser(ctx context.Context, familyID, userID int64) (calendar.Family, error) {
+	var f calendar.Family
+	err := p.db.QueryRowContext(ctx,
+		`SELECT f.id, f.name, f.timezone, f.background, m.role FROM families f
+		 JOIN family_members m ON m.family_id = f.id WHERE f.id = $1 AND m.user_id = $2`, familyID, userID).
+		Scan(&f.ID, &f.Name, &f.Timezone, &f.Background, &f.Role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return calendar.Family{}, calendar.ErrNotFound
+	}
+	return f, err
+}
+
+func (p *Postgres) CreateFamily(ctx context.Context, userID int64, name, timezone string) (calendar.Family, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return calendar.Family{}, err
+	}
+	defer tx.Rollback()
+	var f calendar.Family
+	err = tx.QueryRowContext(ctx,
+		`INSERT INTO families (name, timezone, created_by) VALUES ($1, $2, $3)
+		 RETURNING id, name, timezone, background`, name, timezone, userID).
+		Scan(&f.ID, &f.Name, &f.Timezone, &f.Background)
+	if err != nil {
+		return calendar.Family{}, err
+	}
+	if _, err = tx.ExecContext(ctx,
+		`INSERT INTO family_members (family_id, user_id, role) VALUES ($1, $2, 'owner')`, f.ID, userID); err != nil {
+		return calendar.Family{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return calendar.Family{}, err
+	}
+	f.Role = "owner"
+	return f, nil
+}
+
+func (p *Postgres) UpdateFamily(ctx context.Context, familyID int64, name, timezone, background string) (calendar.Family, error) {
+	var f calendar.Family
+	err := p.db.QueryRowContext(ctx,
+		`UPDATE families SET name = $2, timezone = $3, background = $4 WHERE id = $1
+		 RETURNING id, name, timezone, background`, familyID, strings.TrimSpace(name), timezone, background).
+		Scan(&f.ID, &f.Name, &f.Timezone, &f.Background)
+	return f, err
+}
+
+func randomCode() (string, error) {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b), nil
+}
+
+func codeHash(code string) []byte {
+	sum := sha256.Sum256([]byte(strings.ToUpper(strings.TrimSpace(code))))
+	return sum[:]
+}
+
+func (p *Postgres) CreateInvite(ctx context.Context, familyID, userID int64) (string, error) {
+	code, err := randomCode()
+	if err != nil {
+		return "", err
+	}
+	_, err = p.db.ExecContext(ctx,
+		`INSERT INTO family_invites (family_id, code_hash, created_by, expires_at)
+		 VALUES ($1, $2, $3, now() + interval '7 days')`, familyID, codeHash(code), userID)
+	return code, err
+}
+
+func (p *Postgres) JoinFamily(ctx context.Context, userID int64, code string) (calendar.Family, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return calendar.Family{}, err
+	}
+	defer tx.Rollback()
+	var familyID int64
+	err = tx.QueryRowContext(ctx,
+		`SELECT family_id FROM family_invites WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now()
+		 FOR UPDATE`, codeHash(code)).Scan(&familyID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return calendar.Family{}, calendar.ErrNotFound
+	}
+	if err != nil {
+		return calendar.Family{}, err
+	}
+	if _, err = tx.ExecContext(ctx,
+		`INSERT INTO family_members (family_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, familyID, userID); err != nil {
+		return calendar.Family{}, err
+	}
+	if _, err = tx.ExecContext(ctx,
+		`UPDATE family_invites SET used_at = now() WHERE code_hash = $1 AND used_at IS NULL`, codeHash(code)); err != nil {
+		return calendar.Family{}, err
+	}
+	var f calendar.Family
+	err = tx.QueryRowContext(ctx,
+		`SELECT id, name, timezone, background FROM families WHERE id = $1`, familyID).
+		Scan(&f.ID, &f.Name, &f.Timezone, &f.Background)
+	if err != nil {
+		return calendar.Family{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return calendar.Family{}, err
+	}
+	f.Role = "member"
+	return f, nil
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanEntry(row scanner) (calendar.Entry, error) {
+	var e calendar.Entry
+	var date time.Time
+	var start sql.NullString
+	var updated time.Time
+	err := row.Scan(&e.ID, &e.FamilyID, &e.Title, &e.Notes, &date, &start, &e.Kind, &e.Status,
+		&e.Color, &e.Version, &e.CreatedBy, &e.UpdatedBy, &updated)
+	if err != nil {
+		return e, err
+	}
+	e.EntryDate = date.Format("2006-01-02")
+	if start.Valid {
+		e.StartTime = start.String
+		if len(e.StartTime) >= 5 {
+			e.StartTime = e.StartTime[:5]
+		}
+	}
+	e.UpdatedAt = updated.Format(time.RFC3339)
+	return e, nil
+}
+
+const entrySelect = `SELECT e.id, e.family_id, e.title, e.notes, e.entry_date, e.start_time,
+ e.kind, e.status, e.color, e.version, creator.username, updater.username, e.updated_at
+ FROM entries e JOIN users creator ON creator.id = e.created_by JOIN users updater ON updater.id = e.updated_by`
+
+func (p *Postgres) ListEntries(ctx context.Context, familyID int64, from, to string) ([]calendar.Entry, error) {
+	rows, err := p.db.QueryContext(ctx, entrySelect+
+		` WHERE e.family_id = $1 AND e.deleted_at IS NULL AND e.entry_date >= $2 AND e.entry_date <= $3
+		 ORDER BY e.entry_date, e.start_time NULLS FIRST, e.id`, familyID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	entries := []calendar.Entry{}
+	for rows.Next() {
+		e, err := scanEntry(rows)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}
+
+func getEntry(ctx context.Context, tx *sql.Tx, id int64, forUpdate bool) (calendar.Entry, error) {
+	query := entrySelect + ` WHERE e.id = $1`
+	if forUpdate {
+		query += ` FOR UPDATE OF e`
+	}
+	e, err := scanEntry(tx.QueryRowContext(ctx, query, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return e, calendar.ErrNotFound
+	}
+	return e, err
+}
+
+func entryJSON(e calendar.Entry) json.RawMessage {
+	data, _ := json.Marshal(e)
+	return data
+}
+
+func (p *Postgres) CreateEntry(ctx context.Context, familyID, userID int64, in calendar.EntryInput) (calendar.Entry, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return calendar.Entry{}, err
+	}
+	defer tx.Rollback()
+	var id int64
+	err = tx.QueryRowContext(ctx,
+		`INSERT INTO entries (family_id, title, notes, entry_date, start_time, kind, status, color, created_by, updated_by)
+		 VALUES ($1,$2,$3,$4,NULLIF($5,'')::time,$6,$7,$8,$9,$9) RETURNING id`,
+		familyID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Status, in.Color, userID).Scan(&id)
+	if err != nil {
+		return calendar.Entry{}, err
+	}
+	e, err := getEntry(ctx, tx, id, false)
+	if err != nil {
+		return calendar.Entry{}, err
+	}
+	if _, err = tx.ExecContext(ctx,
+		`INSERT INTO entry_revisions (entry_id, family_id, actor_id, action, new_data)
+		 VALUES ($1,$2,$3,'create',$4)`, id, familyID, userID, entryJSON(e)); err != nil {
+		return calendar.Entry{}, err
+	}
+	return e, tx.Commit()
+}
+
+func (p *Postgres) UpdateEntry(ctx context.Context, familyID, entryID, userID int64, in calendar.EntryInput) (calendar.Entry, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return calendar.Entry{}, err
+	}
+	defer tx.Rollback()
+	old, err := getEntry(ctx, tx, entryID, true)
+	if err != nil {
+		return calendar.Entry{}, err
+	}
+	if old.FamilyID != familyID {
+		return calendar.Entry{}, calendar.ErrNotFound
+	}
+	if old.Version != in.Version {
+		return calendar.Entry{}, calendar.ErrConflict
+	}
+	_, err = tx.ExecContext(ctx,
+		`UPDATE entries SET title=$2, notes=$3, entry_date=$4, start_time=NULLIF($5,'')::time, kind=$6,
+		 status=$7, color=$8, version=version+1, updated_by=$9, updated_at=now() WHERE id=$1`,
+		entryID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Status, in.Color, userID)
+	if err != nil {
+		return calendar.Entry{}, err
+	}
+	updated, err := getEntry(ctx, tx, entryID, false)
+	if err != nil {
+		return calendar.Entry{}, err
+	}
+	if _, err = tx.ExecContext(ctx,
+		`INSERT INTO entry_revisions (entry_id, family_id, actor_id, action, old_data, new_data)
+		 VALUES ($1,$2,$3,'update',$4,$5)`, entryID, familyID, userID, entryJSON(old), entryJSON(updated)); err != nil {
+		return calendar.Entry{}, err
+	}
+	return updated, tx.Commit()
+}
+
+func (p *Postgres) DeleteEntry(ctx context.Context, familyID, entryID, userID int64, version int) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	old, err := getEntry(ctx, tx, entryID, true)
+	if err != nil {
+		return err
+	}
+	if old.FamilyID != familyID {
+		return calendar.ErrNotFound
+	}
+	if old.Version != version {
+		return calendar.ErrConflict
+	}
+	if _, err = tx.ExecContext(ctx,
+		`UPDATE entries SET deleted_at=now(), updated_at=now(), updated_by=$2, version=version+1 WHERE id=$1`, entryID, userID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx,
+		`INSERT INTO entry_revisions (entry_id, family_id, actor_id, action, old_data)
+		 VALUES ($1,$2,$3,'delete',$4)`, entryID, familyID, userID, entryJSON(old)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (p *Postgres) EntryHistory(ctx context.Context, familyID, entryID int64) ([]calendar.Revision, error) {
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT r.id, r.action, u.username, r.created_at, r.old_data, r.new_data FROM entry_revisions r
+		 JOIN users u ON u.id = r.actor_id WHERE r.family_id=$1 AND r.entry_id=$2 ORDER BY r.id DESC`, familyID, entryID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	revisions := []calendar.Revision{}
+	for rows.Next() {
+		var r calendar.Revision
+		var created time.Time
+		var oldData, newData []byte
+		if err := rows.Scan(&r.ID, &r.Action, &r.Actor, &created, &oldData, &newData); err != nil {
+			return nil, err
+		}
+		r.CreatedAt = created.Format(time.RFC3339)
+		r.OldData = oldData
+		r.NewData = newData
+		revisions = append(revisions, r)
+	}
+	return revisions, rows.Err()
+}

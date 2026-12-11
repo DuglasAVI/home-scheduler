@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+!.env.example
+web/node_modules
+web/dist
+coverage
+test-results
+playwright-report
+*.tsbuildinfo
+*.dump
+secrets
+deploy/certs
+deploy/acme

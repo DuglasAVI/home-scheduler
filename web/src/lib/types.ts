@@ -1,0 +1,31 @@
+export type User = { id: number; username: string };
+export type Family = { id: number; name: string; timezone: string; background: string; role: string };
+export type Entry = {
+  id: number;
+  familyId: number;
+  title: string;
+  notes: string;
+  entryDate: string;
+  startTime: string;
+  kind: 'task' | 'event' | 'reminder';
+  status: 'open' | 'done';
+  color: string;
+  version: number;
+  createdBy: string;
+  updatedBy: string;
+  updatedAt: string;
+};
+export type EntryInput = Omit<Entry, 'id' | 'familyId' | 'createdBy' | 'updatedBy' | 'updatedAt'>;
+export type Revision = { id: number; action: string; actor: string; createdAt: string };
+export type TelegramSettings = {
+  id: number;
+  chatId: number;
+  title: string;
+  dailyEnabled: boolean;
+  dailyTime: string;
+  weeklyEnabled: boolean;
+  weeklyTime: string;
+  timezone: string;
+  skipEmpty: boolean;
+};
+export type View = 'day' | 'week' | 'month';
