@@ -25,6 +25,12 @@ func ValidateEntry(in *EntryInput) error {
 	if _, err := time.Parse("2006-01-02", in.EntryDate); err != nil {
 		return ErrValidation
 	}
+	if in.EndDate == "" {
+		in.EndDate = in.EntryDate
+	}
+	if _, err := time.Parse("2006-01-02", in.EndDate); err != nil || in.EndDate < in.EntryDate || in.CalendarID < 0 || in.EntryDate < "0001-01-01" {
+		return ErrValidation
+	}
 	if in.StartTime != "" {
 		if _, err := time.Parse("15:04", in.StartTime); err != nil {
 			return ErrValidation

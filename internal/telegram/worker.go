@@ -16,7 +16,7 @@ type Store interface {
 	CreatePublication(ctx context.Context, chatRowID int64, kind, localDate string) (bool, error)
 	ResetStaleSending(ctx context.Context) error
 	DuePublications(ctx context.Context, now time.Time) ([]store.Publication, error)
-	MarkPublicationSending(ctx context.Context, id int64) error
+	ClaimPublication(ctx context.Context, job store.Publication) (bool, error)
 	MarkPublicationSent(ctx context.Context, id int64, payload string, messageIDs []int64) error
 	MarkPublicationSkipped(ctx context.Context, id int64, payload string) error
 	MarkPublicationFailed(ctx context.Context, id int64, message string, retryAfter time.Duration, final bool) error
@@ -44,9 +44,6 @@ func (w *Worker) SetNow(now func() time.Time) {
 }
 
 func (w *Worker) Run(ctx context.Context) error {
-	if err := w.store.ResetStaleSending(ctx); err != nil {
-		return err
-	}
 	go w.pollLoop(ctx)
 	return w.scheduleLoop(ctx)
 }
@@ -66,6 +63,9 @@ func (w *Worker) scheduleLoop(ctx context.Context) error {
 
 // RunOnce schedules and processes all publications due at the current instant.
 func (w *Worker) RunOnce(ctx context.Context) {
+	if err := w.store.ResetStaleSending(ctx); err != nil {
+		w.log.Error("recover stale publications", "error", err)
+	}
 	w.scheduleDue(ctx)
 	w.processDue(ctx)
 }
@@ -112,7 +112,7 @@ func (w *Worker) processDue(ctx context.Context) {
 }
 
 func (w *Worker) process(ctx context.Context, job store.Publication) error {
-	if err := w.store.MarkPublicationSending(ctx, job.ID); err != nil {
+	if claimed, err := w.store.ClaimPublication(ctx, job); err != nil || !claimed {
 		return err
 	}
 	from := job.LocalDate
@@ -124,6 +124,15 @@ func (w *Worker) process(ctx context.Context, job store.Publication) error {
 	entries, err := w.store.ListEntries(ctx, job.FamilyID, from, to)
 	if err != nil {
 		return w.fail(ctx, job, err)
+	}
+	if !job.IncludePersonal {
+		shared := entries[:0]
+		for _, entry := range entries {
+			if entry.CalendarID == 0 {
+				shared = append(shared, entry)
+			}
+		}
+		entries = shared
 	}
 	text, err := FormatPublication(entries, job.Kind, job.LocalDate, w.publicURL)
 	if err != nil {
@@ -194,7 +203,7 @@ func (w *Worker) handleUpdate(ctx context.Context, update Update) {
 		return
 	}
 	fields := strings.Fields(update.Message.Text)
-	if len(fields) != 2 || !strings.HasPrefix(fields[0], "/connect") {
+	if len(fields) != 2 || (fields[0] != "/connect" && !strings.HasPrefix(fields[0], "/connect@")) {
 		return
 	}
 	chat := update.Message.Chat

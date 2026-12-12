@@ -1,11 +1,14 @@
 export type User = { id: number; username: string };
 export type Family = { id: number; name: string; timezone: string; background: string; role: string };
+export type MemberCalendar = { id: number; ownerId: number; owner: string; name: string };
 export type Entry = {
   id: number;
   familyId: number;
   title: string;
   notes: string;
   entryDate: string;
+  endDate: string;
+  calendarId: number;
   startTime: string;
   kind: 'task' | 'event' | 'reminder';
   status: 'open' | 'done';
@@ -26,6 +29,7 @@ export type TelegramSettings = {
   weeklyEnabled: boolean;
   weeklyTime: string;
   timezone: string;
+  includePersonal: boolean;
   skipEmpty: boolean;
 };
 export type View = 'day' | 'week' | 'month';

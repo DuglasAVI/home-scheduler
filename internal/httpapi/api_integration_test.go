@@ -100,6 +100,9 @@ func TestFamilyEntriesHistoryAndConflicts(t *testing.T) {
 		Entry calendar.Entry `json:"entry"`
 	}
 	anya.call(http.MethodPost, "/api/families/"+id(family.ID)+"/entries", input, &created, http.StatusCreated)
+	if created.Entry.StartTime != "18:00" {
+		t.Fatalf("time after creation: %q", created.Entry.StartTime)
+	}
 	input.Title = "Купить молоко и хлеб"
 	input.Status = "done"
 	input.Version = created.Entry.Version
@@ -107,7 +110,7 @@ func TestFamilyEntriesHistoryAndConflicts(t *testing.T) {
 		Entry calendar.Entry `json:"entry"`
 	}
 	boris.call(http.MethodPut, "/api/families/"+id(family.ID)+"/entries/"+id(created.Entry.ID), input, &updated, http.StatusOK)
-	if updated.Entry.UpdatedBy != "Борис" || updated.Entry.Version != 2 {
+	if updated.Entry.CreatedBy != "Аня" || updated.Entry.UpdatedBy != "Борис" || updated.Entry.Version != 2 || updated.Entry.StartTime != "18:00" {
 		t.Fatalf("unexpected update: %#v", updated.Entry)
 	}
 	boris.call(http.MethodPut, "/api/families/"+id(family.ID)+"/entries/"+id(created.Entry.ID), input, nil, http.StatusConflict)
@@ -139,7 +142,17 @@ func TestTelegramScheduledPublication(t *testing.T) {
 	user := newTestClient(t, server.URL)
 	account := registerUser(t, user, "Телеграм")
 	family := createFamily(t, user, "Публикации")
-	entry := calendar.EntryInput{Title: "Дело из Телеграма", EntryDate: "2026-12-14", Kind: "task", Status: "open", Color: "#aadcff"}
+	// Choose a future Monday so the database's real now() is never ahead of the test clock.
+	monday := time.Now().UTC().AddDate(0, 0, 7)
+	monday = monday.AddDate(0, 0, int(time.Monday)-int(monday.Weekday()))
+	entry := calendar.EntryInput{Title: "Дело из Телеграма", EntryDate: monday.Format("2006-01-02"), Kind: "task", Status: "open", Color: "#aadcff"}
+	user.call(http.MethodPost, "/api/families/"+id(family.ID)+"/entries", entry, nil, http.StatusCreated)
+	personal, err := database.CreateMemberCalendar(context.Background(), family.ID, account.ID, "Работа")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.CalendarID = personal.ID
+	entry.Title = "Встреча в офисе"
 	user.call(http.MethodPost, "/api/families/"+id(family.ID)+"/entries", entry, nil, http.StatusCreated)
 	code, err := database.CreateTelegramConnectCode(context.Background(), family.ID, account.ID)
 	if err != nil {
@@ -169,7 +182,7 @@ func TestTelegramScheduledPublication(t *testing.T) {
 	}))
 	defer telegramServer.Close()
 	worker := telegram.NewWorker(database, telegram.NewClient("test-token", telegramServer.URL), "https://192.0.2.1")
-	worker.SetNow(func() time.Time { return time.Date(2026, 12, 14, 10, 0, 0, 0, time.FixedZone("MSK", 3*3600)) })
+	worker.SetNow(func() time.Time { return time.Date(monday.Year(), monday.Month(), monday.Day(), 10, 0, 0, 0, time.UTC) })
 	worker.RunOnce(context.Background())
 	worker.RunOnce(context.Background())
 	if sent != 2 {
@@ -179,11 +192,119 @@ func TestTelegramScheduledPublication(t *testing.T) {
 	if err := database.DB().QueryRow(`SELECT status, payload FROM publications WHERE kind='daily'`).Scan(&status, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if status != "sent" || !strings.Contains(payload, "Дело из Телеграма") {
+	if status != "sent" || !strings.Contains(payload, "Дело из Телеграма") || strings.Contains(payload, "Встреча в офисе") {
 		t.Fatalf("unexpected publication %s: %s", status, payload)
 	}
 }
 
 func id(value int64) string {
 	return strconv.FormatInt(value, 10)
+}
+
+func TestTelegramRetryAndRecovery(t *testing.T) {
+	db, _ := testdb.New(t)
+	ctx := context.Background()
+	user, _, err := auth.NewService(db).Register(ctx, "queueuser", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	family, err := db.CreateFamily(ctx, user.ID, "Queue", "Europe/Moscow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var chat int64
+	if err := db.DB().QueryRow(`INSERT INTO telegram_chats(family_id,chat_id,daily_enabled) VALUES ($1,123456,true) RETURNING id`, family.ID).Scan(&chat); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CreatePublication(ctx, chat, "daily", "2026-12-15"); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := db.DuePublications(ctx, time.Now().Add(time.Second))
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("jobs: %v %v", jobs, err)
+	}
+	job := jobs[0]
+	for _, want := range []bool{true, false} {
+		if got, err := db.ClaimPublication(ctx, job); err != nil || got != want {
+			t.Fatalf("claim: %v %v", got, err)
+		}
+	}
+	if err := db.MarkPublicationFailed(ctx, job.ID, "retry", time.Minute, false); err != nil {
+		t.Fatal(err)
+	}
+	var seconds float64
+	if err := db.DB().QueryRow("SELECT extract(epoch from next_attempt_at-updated_at) FROM publications WHERE id=$1", job.ID).Scan(&seconds); err != nil || seconds != 60 {
+		t.Fatalf("retry: %v seconds, %v", seconds, err)
+	}
+	for _, attempts := range []int{1, 5} {
+		if _, err := db.DB().Exec("UPDATE publications SET attempts=$2,status='sending',updated_at=now()-interval '3 minutes' WHERE id=$1", job.ID, attempts); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.ResetStaleSending(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var status string
+		want := "pending"
+		if attempts == 5 {
+			want = "failed"
+		}
+		if err := db.DB().QueryRow("SELECT status FROM publications WHERE id=$1", job.ID).Scan(&status); err != nil || status != want {
+			t.Fatalf("recovered: %v %v", status, err)
+		}
+	}
+}
+
+func TestSharedMemberCalendarsAndRanges(t *testing.T) {
+	db, _ := testdb.New(t)
+	server := httptest.NewServer(New(auth.NewService(db), calendar.NewService(db), db, nil, false))
+	defer server.Close()
+	a, b := newTestClient(t, server.URL), newTestClient(t, server.URL)
+	owner := registerUser(t, a, "Катя")
+	registerUser(t, b, "Саша")
+	family := createFamily(t, a, "Дом")
+	other := createFamily(t, b, "Другая")
+	base := "/api/families/" + id(family.ID)
+	var created struct{ Calendar calendar.MemberCalendar }
+	for _, name := range []string{"Работа", "Учёба"} {
+		a.call("POST", base+"/calendars", map[string]string{"name": name}, &created, 201)
+		if created.Calendar.OwnerID != owner.ID || created.Calendar.Owner != "Катя" {
+			t.Fatal(created)
+		}
+	}
+	b.call("GET", base+"/calendars", nil, nil, 404)
+	var invite map[string]string
+	a.call("POST", base+"/invites", map[string]any{}, &invite, 201)
+	b.call("POST", "/api/families/join", map[string]string{"code": invite["code"]}, nil, 200)
+	var list struct{ Calendars []calendar.MemberCalendar }
+	b.call("GET", base+"/calendars", nil, &list, 200)
+	if len(list.Calendars) != 2 {
+		t.Fatal(list)
+	}
+	input := calendar.EntryInput{Title: "Гости", EntryDate: "2026-12-30", EndDate: "2027-01-03", CalendarID: created.Calendar.ID}
+	b.call("POST", "/api/families/"+id(other.ID)+"/entries", input, nil, 404)
+	var result struct{ Entry calendar.Entry }
+	b.call("POST", base+"/entries", input, &result, 201)
+	for _, day := range []string{"2026-12-30", "2027-01-01", "2027-01-03", "2027-01-04"} {
+		var got struct{ Entries []calendar.Entry }
+		a.call("GET", base+"/entries?from="+day+"&to="+day, nil, &got, 200)
+		if day > "2027-01-03" {
+			if len(got.Entries) != 0 {
+				t.Fatal(got)
+			}
+			continue
+		}
+		if len(got.Entries) != 1 || got.Entries[0].CreatedBy != "Саша" || got.Entries[0].CalendarID != input.CalendarID || got.Entries[0].EndDate != input.EndDate {
+			t.Fatal(got)
+		}
+	}
+	input.Version = 1
+	input.EndDate = "2026-12-29"
+	path := base + "/entries/" + id(result.Entry.ID)
+	a.call("PUT", path, input, nil, 400)
+	input.EndDate = input.EntryDate
+	input.CalendarID = 0
+	a.call("PUT", path, input, &result, 200)
+	if result.Entry.CalendarID != 0 || result.Entry.CreatedBy != "Саша" || result.Entry.UpdatedBy != "Катя" || result.Entry.EndDate != input.EntryDate {
+		t.Fatal(result)
+	}
 }

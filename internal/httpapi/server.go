@@ -51,6 +51,8 @@ func (s *Server) routes() {
 	s.mux.Handle("POST /api/families/join", s.require(s.joinFamily))
 	s.mux.Handle("PATCH /api/families/{familyID}", s.require(s.updateFamily))
 	s.mux.Handle("POST /api/families/{familyID}/invites", s.require(s.createInvite))
+	s.mux.Handle("GET /api/families/{familyID}/calendars", s.require(s.memberCalendars))
+	s.mux.Handle("POST /api/families/{familyID}/calendars", s.require(s.createMemberCalendar))
 	s.mux.Handle("GET /api/families/{familyID}/entries", s.require(s.listEntries))
 	s.mux.Handle("POST /api/families/{familyID}/entries", s.require(s.createEntry))
 	s.mux.Handle("PUT /api/families/{familyID}/entries/{entryID}", s.require(s.updateEntry))

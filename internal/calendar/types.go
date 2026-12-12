@@ -17,31 +17,42 @@ type Member struct {
 	Color    string `json:"color"`
 }
 
+type MemberCalendar struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	OwnerID int64  `json:"ownerId"`
+	Owner   string `json:"owner"`
+}
+
 type Entry struct {
-	ID        int64  `json:"id"`
-	FamilyID  int64  `json:"familyId"`
-	Title     string `json:"title"`
-	Notes     string `json:"notes"`
-	EntryDate string `json:"entryDate"`
-	StartTime string `json:"startTime"`
-	Kind      string `json:"kind"`
-	Status    string `json:"status"`
-	Color     string `json:"color"`
-	Version   int    `json:"version"`
-	CreatedBy string `json:"createdBy"`
-	UpdatedBy string `json:"updatedBy"`
-	UpdatedAt string `json:"updatedAt"`
+	ID         int64  `json:"id"`
+	FamilyID   int64  `json:"familyId"`
+	Title      string `json:"title"`
+	Notes      string `json:"notes"`
+	CalendarID int64  `json:"calendarId"`
+	EndDate    string `json:"endDate"`
+	EntryDate  string `json:"entryDate"`
+	StartTime  string `json:"startTime"`
+	Kind       string `json:"kind"`
+	Status     string `json:"status"`
+	Color      string `json:"color"`
+	Version    int    `json:"version"`
+	CreatedBy  string `json:"createdBy"`
+	UpdatedBy  string `json:"updatedBy"`
+	UpdatedAt  string `json:"updatedAt"`
 }
 
 type EntryInput struct {
-	Title     string `json:"title"`
-	Notes     string `json:"notes"`
-	EntryDate string `json:"entryDate"`
-	StartTime string `json:"startTime"`
-	Kind      string `json:"kind"`
-	Status    string `json:"status"`
-	Color     string `json:"color"`
-	Version   int    `json:"version"`
+	Title      string `json:"title"`
+	Notes      string `json:"notes"`
+	CalendarID int64  `json:"calendarId"`
+	EndDate    string `json:"endDate"`
+	EntryDate  string `json:"entryDate"`
+	StartTime  string `json:"startTime"`
+	Kind       string `json:"kind"`
+	Status     string `json:"status"`
+	Color      string `json:"color"`
+	Version    int    `json:"version"`
 }
 
 type Revision struct {
@@ -54,13 +65,14 @@ type Revision struct {
 }
 
 type TelegramSettings struct {
-	ID            int64  `json:"id"`
-	ChatID        int64  `json:"chatId"`
-	Title         string `json:"title"`
-	DailyEnabled  bool   `json:"dailyEnabled"`
-	DailyTime     string `json:"dailyTime"`
-	WeeklyEnabled bool   `json:"weeklyEnabled"`
-	WeeklyTime    string `json:"weeklyTime"`
-	Timezone      string `json:"timezone"`
-	SkipEmpty     bool   `json:"skipEmpty"`
+	ID              int64  `json:"id"`
+	ChatID          int64  `json:"chatId"`
+	Title           string `json:"title"`
+	DailyEnabled    bool   `json:"dailyEnabled"`
+	DailyTime       string `json:"dailyTime"`
+	WeeklyEnabled   bool   `json:"weeklyEnabled"`
+	WeeklyTime      string `json:"weeklyTime"`
+	Timezone        string `json:"timezone"`
+	IncludePersonal bool   `json:"includePersonal"`
+	SkipEmpty       bool   `json:"skipEmpty"`
 }

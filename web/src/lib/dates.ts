@@ -52,3 +52,19 @@ export const weekDays = (anchor: Date) => {
   const start = startOfWeek(anchor, { weekStartsOn: 1 });
   return Array.from({ length: 7 }, (_, index) => addDays(start, index));
 };
+
+// Represent a family calendar date as local noon for date-fns calendar arithmetic.
+export function familyToday(timezone: string, now = new Date()) {
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone, year: 'numeric', month: 'numeric', day: 'numeric',
+    });
+  } catch {
+    // Older browsers may lack a timezone accepted by the server.
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+  }
+  const parts = formatter.formatToParts(now);
+  const number = (key: string) => Number(parts.find(p => p.type === key)?.value);
+  return new Date(number('year'), number('month') - 1, number('day'), 12);
+}

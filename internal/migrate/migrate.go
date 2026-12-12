@@ -17,7 +17,8 @@ func Up(databaseURL string, fsys fs.FS) (uint, error) {
 	}
 	m, err := gomigrate.NewWithSourceInstance("iofs", source, databaseURL)
 	if err != nil {
-		return 0, fmt.Errorf("connect for migrations: %w", err)
+		// Driver errors can contain the connection URL, including its password.
+		return 0, errors.New("cannot initialize migrations: check database connection and migration source")
 	}
 	defer func() { _, _ = m.Close() }()
 	if err := m.Up(); err != nil && !errors.Is(err, gomigrate.ErrNoChange) {

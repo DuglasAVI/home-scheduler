@@ -35,3 +35,10 @@ func TestSplitMessagePreservesCyrillic(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicationSpansWeek(t *testing.T) {
+	text, err := FormatPublication([]calendar.Entry{{Title: "Гости", EntryDate: "2026-12-12", EndDate: "2026-12-16"}}, "weekly", "2026-12-14", "")
+	if err != nil || !strings.Contains(text, "понедельник, 14 декабря") || !strings.Contains(text, "Гости (12 декабря — 16 декабря)") {
+		t.Fatalf("%s %v", text, err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/DuglasAVI/home-scheduler/internal/auth"
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
@@ -72,12 +73,19 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	visible(t, page.Locator(".wordmark"))
 	click(t, page, "Добавить", true)
 	fillLabel(t, page, "Название", "Купить молоко")
+	fillLabel(t, page, "Время", "18:00")
 	fillLabel(t, page, "Заметка", "Два литра и хлеб")
 	click(t, page, "Сохранить")
 	visible(t, page.Locator(".sticker").First())
+	visible(t, page.Locator(".sticker-author:has-text('Семья Тест')"))
+	visible(t, page.Locator(".sticker-meta:has-text('18:00')"))
 	screenshot(t, page, "desktop-week.png")
 
 	page.GetByRole("button", playwright.PageGetByRoleOptions{Name: "Изменить: Купить молоко"}).Click()
+	visible(t, page.Locator(".entry-byline strong:has-text('Семья Тест')"))
+	if value, err := page.GetByLabel("Время").InputValue(); err != nil || value != "18:00" {
+		t.Fatalf("invalid time %q: %v", value, err)
+	}
 	fillLabel(t, page, "Название", "Купить молоко и хлеб")
 	if _, err := page.GetByLabel("Статус").SelectOption(playwright.SelectOptionValues{Values: &[]string{"done"}}); err != nil {
 		t.Fatal(err)
@@ -89,8 +97,70 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	visible(t, page.GetByText("создал(а)", playwright.PageGetByTextOptions{Exact: playwright.Bool(false)}).First())
 	click(t, page, "Закрыть")
 
+	click(t, page, "Личный календарь", true)
+	fillLabel(t, page, "Название календаря", "Работа")
+	click(t, page, "Создать календарь", true)
+	filter := page.GetByLabel("Семья Тест · Работа")
+	visible(t, filter)
+	click(t, page, "Добавить", true)
+	fillLabel(t, page, "Название", "Гости")
+	today, err := page.GetByLabel("Начало").InputValue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	day, err := time.Parse("2006-01-02", today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	monday := day.AddDate(0, 0, -((int(day.Weekday()) + 6) % 7))
+	fillLabel(t, page, "Начало", monday.Format("2006-01-02"))
+	fillLabel(t, page, "До (включительно)", monday.AddDate(0, 0, 3).Format("2006-01-02"))
+	if _, err := page.Locator("select[name=calendarId]").SelectOption(playwright.SelectOptionValues{Labels: &[]string{"Семья Тест · Работа"}}); err != nil {
+		t.Fatal(err)
+	}
+	click(t, page, "Сохранить", true)
+	stripe := page.Locator(".range-sticker:has-text('Гости')")
+	visible(t, stripe)
+	if count, err := stripe.Count(); err != nil || count != 1 {
+		t.Fatalf("expected one range: %v %v", count, err)
+	}
+	if width, err := page.Evaluate("document.querySelector('.range-sticker').offsetWidth / document.querySelector('.range-grid').offsetWidth"); err != nil || width.(float64) < 0.54 || width.(float64) > 0.58 {
+		t.Fatalf("range width %v %v", width, err)
+	}
+	if err := filter.Uncheck(); err != nil {
+		t.Fatal(err)
+	}
+	if err := stripe.WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := page.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, filter)
+	if checked, err := filter.IsChecked(); err != nil || checked {
+		t.Fatal("calendar filter was not saved")
+	}
+	if err := filter.Check(); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, stripe)
 	click(t, page, "Месяц", true)
-	visible(t, page.Locator(".month-grid"))
+	visible(t, stripe)
+	visible(t, page.Locator(".month-grid .sticker-author:has-text('Семья Тест')"))
+	for _, width := range []int{320, 375, 768, 1440} {
+		if err := page.SetViewportSize(width, 812); err != nil {
+			t.Fatal(err)
+		}
+		overflow, err := page.Evaluate("document.documentElement.scrollWidth > window.innerWidth")
+		if err != nil || overflow == true {
+			t.Fatalf("month overflow at %d: %v", width, err)
+		}
+		if width == 375 || width == 1440 {
+			screenshot(t, page, fmt.Sprintf("month-%d.png", width))
+		}
+	}
+	click(t, page, "День", true)
+	visible(t, page.Locator(".day-board .sticker-author:has-text('Семья Тест')"))
 	click(t, page, "Неделя", true)
 	if err := page.SetViewportSize(375, 812); err != nil {
 		t.Fatal(err)

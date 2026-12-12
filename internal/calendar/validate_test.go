@@ -11,6 +11,9 @@ func TestValidateEntry(t *testing.T) {
 	if err := ValidateEntry(&input); err != nil {
 		t.Fatal(err)
 	}
+	if input.EndDate != input.EntryDate {
+		t.Fatal("missing end date should default to start")
+	}
 	input.StartTime = "18:30"
 	if err := ValidateEntry(&input); err != nil {
 		t.Fatal(err)
@@ -21,6 +24,9 @@ func TestValidateEntryRejectsInvalidValues(t *testing.T) {
 	cases := []func(*EntryInput){
 		func(in *EntryInput) { in.Title = "" },
 		func(in *EntryInput) { in.EntryDate = "2027-02-30" },
+		func(in *EntryInput) { in.EndDate = "2027-01-14" },
+		func(in *EntryInput) { in.EndDate = "2027-02-29" },
+		func(in *EntryInput) { in.CalendarID = -1 },
 		func(in *EntryInput) { in.StartTime = "25:00" },
 		func(in *EntryInput) { in.Kind = "unknown" },
 		func(in *EntryInput) { in.Color = "red" },

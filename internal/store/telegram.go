@@ -12,20 +12,21 @@ import (
 )
 
 type Publication struct {
-	ID        int64
-	ChatRowID int64
-	FamilyID  int64
-	ChatID    int64
-	Kind      string
-	LocalDate string
-	Timezone  string
-	SkipEmpty bool
-	Attempts  int
+	ID              int64
+	ChatRowID       int64
+	FamilyID        int64
+	ChatID          int64
+	Kind            string
+	LocalDate       string
+	Timezone        string
+	IncludePersonal bool
+	SkipEmpty       bool
+	Attempts        int
 }
 
 func (p *Postgres) TelegramSettings(ctx context.Context, familyID int64) ([]calendar.TelegramSettings, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT id, chat_id, title, daily_enabled, daily_time, weekly_enabled, weekly_time, timezone, skip_empty
+		`SELECT id, chat_id, title, daily_enabled, daily_time, weekly_enabled, weekly_time, timezone, skip_empty, include_personal
 		 FROM telegram_chats WHERE family_id=$1 ORDER BY id`, familyID)
 	if err != nil {
 		return nil, err
@@ -35,7 +36,7 @@ func (p *Postgres) TelegramSettings(ctx context.Context, familyID int64) ([]cale
 	for rows.Next() {
 		var s calendar.TelegramSettings
 		if err := rows.Scan(&s.ID, &s.ChatID, &s.Title, &s.DailyEnabled, &s.DailyTime,
-			&s.WeeklyEnabled, &s.WeeklyTime, &s.Timezone, &s.SkipEmpty); err != nil {
+			&s.WeeklyEnabled, &s.WeeklyTime, &s.Timezone, &s.SkipEmpty, &s.IncludePersonal); err != nil {
 			return nil, err
 		}
 		settings = append(settings, s)
@@ -46,8 +47,8 @@ func (p *Postgres) TelegramSettings(ctx context.Context, familyID int64) ([]cale
 func (p *Postgres) UpdateTelegramSettings(ctx context.Context, familyID int64, in calendar.TelegramSettings) error {
 	result, err := p.db.ExecContext(ctx,
 		`UPDATE telegram_chats SET daily_enabled=$3, daily_time=$4, weekly_enabled=$5, weekly_time=$6,
-		 timezone=$7, skip_empty=$8, updated_at=now() WHERE id=$1 AND family_id=$2`,
-		in.ID, familyID, in.DailyEnabled, in.DailyTime, in.WeeklyEnabled, in.WeeklyTime, in.Timezone, in.SkipEmpty)
+		 timezone=$7, skip_empty=$8, include_personal=$9, updated_at=now() WHERE id=$1 AND family_id=$2`,
+		in.ID, familyID, in.DailyEnabled, in.DailyTime, in.WeeklyEnabled, in.WeeklyTime, in.Timezone, in.SkipEmpty, in.IncludePersonal)
 	if err != nil {
 		return err
 	}
@@ -100,7 +101,7 @@ func (p *Postgres) ConnectTelegramChat(ctx context.Context, code string, chatID 
 
 func (p *Postgres) EnabledTelegramChats(ctx context.Context) ([]calendar.TelegramSettings, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT id, chat_id, title, daily_enabled, daily_time, weekly_enabled, weekly_time, timezone, skip_empty
+		`SELECT id, chat_id, title, daily_enabled, daily_time, weekly_enabled, weekly_time, timezone, skip_empty, include_personal
 		 FROM telegram_chats WHERE daily_enabled OR weekly_enabled`)
 	if err != nil {
 		return nil, err
@@ -110,7 +111,7 @@ func (p *Postgres) EnabledTelegramChats(ctx context.Context) ([]calendar.Telegra
 	for rows.Next() {
 		var s calendar.TelegramSettings
 		if err := rows.Scan(&s.ID, &s.ChatID, &s.Title, &s.DailyEnabled, &s.DailyTime,
-			&s.WeeklyEnabled, &s.WeeklyTime, &s.Timezone, &s.SkipEmpty); err != nil {
+			&s.WeeklyEnabled, &s.WeeklyTime, &s.Timezone, &s.SkipEmpty, &s.IncludePersonal); err != nil {
 			return nil, err
 		}
 		settings = append(settings, s)
@@ -131,16 +132,18 @@ func (p *Postgres) CreatePublication(ctx context.Context, chatRowID int64, kind,
 
 func (p *Postgres) ResetStaleSending(ctx context.Context) error {
 	_, err := p.db.ExecContext(ctx,
-		`UPDATE publications SET status='pending', next_attempt_at=now(), updated_at=now()
+		`UPDATE publications SET status=CASE WHEN attempts>=5 THEN 'failed' ELSE 'pending' END,
+		 next_attempt_at=now(), updated_at=now()
 		 WHERE status='sending' AND updated_at < now()-interval '2 minutes'`)
 	return err
 }
 
 func (p *Postgres) DuePublications(ctx context.Context, now time.Time) ([]Publication, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT p.id, p.telegram_chat_id, c.family_id, c.chat_id, p.kind, p.local_date, c.timezone, c.skip_empty, p.attempts
+		`SELECT p.id, p.telegram_chat_id, c.family_id, c.chat_id, p.kind, p.local_date, c.timezone, c.skip_empty, c.include_personal, p.attempts
 		 FROM publications p JOIN telegram_chats c ON c.id=p.telegram_chat_id
-		 WHERE p.status='pending' AND p.next_attempt_at<=$1 AND p.attempts<5 ORDER BY p.id LIMIT 20`, now)
+		 WHERE ((p.kind='daily' AND c.daily_enabled) OR (p.kind='weekly' AND c.weekly_enabled))
+		 AND p.status='pending' AND p.next_attempt_at<=$1 AND p.attempts<5 ORDER BY p.id LIMIT 20`, now)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +153,7 @@ func (p *Postgres) DuePublications(ctx context.Context, now time.Time) ([]Public
 		var job Publication
 		var date time.Time
 		if err := rows.Scan(&job.ID, &job.ChatRowID, &job.FamilyID, &job.ChatID, &job.Kind, &date,
-			&job.Timezone, &job.SkipEmpty, &job.Attempts); err != nil {
+			&job.Timezone, &job.SkipEmpty, &job.IncludePersonal, &job.Attempts); err != nil {
 			return nil, err
 		}
 		job.LocalDate = date.Format("2006-01-02")
@@ -159,10 +162,15 @@ func (p *Postgres) DuePublications(ctx context.Context, now time.Time) ([]Public
 	return jobs, rows.Err()
 }
 
-func (p *Postgres) MarkPublicationSending(ctx context.Context, id int64) error {
-	_, err := p.db.ExecContext(ctx,
-		`UPDATE publications SET status='sending', attempts=attempts+1, updated_at=now() WHERE id=$1`, id)
-	return err
+func (p *Postgres) ClaimPublication(ctx context.Context, job Publication) (bool, error) {
+	result, err := p.db.ExecContext(ctx,
+		`UPDATE publications SET status='sending', attempts=attempts+1, updated_at=now()
+		 WHERE id=$1 AND status='pending' AND attempts=$2 AND attempts<5 AND next_attempt_at<=now()`, job.ID, job.Attempts)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count == 1, err
 }
 
 func (p *Postgres) MarkPublicationSent(ctx context.Context, id int64, payload string, messageIDs []int64) error {
@@ -185,8 +193,9 @@ func (p *Postgres) MarkPublicationFailed(ctx context.Context, id int64, message 
 		status = "failed"
 	}
 	_, err := p.db.ExecContext(ctx,
-		`UPDATE publications SET status=$2, last_error=$3, next_attempt_at=now()+$4, updated_at=now() WHERE id=$1`,
-		id, status, message, retryAfter)
+		`UPDATE publications SET status=$2, last_error=$3,
+		 next_attempt_at=now()+make_interval(secs => $4), updated_at=now() WHERE id=$1`,
+		id, status, message, retryAfter.Seconds())
 	return err
 }
 

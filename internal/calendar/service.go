@@ -4,9 +4,12 @@ import (
 	"context"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type Store interface {
+	MemberCalendars(ctx context.Context, familyID int64) ([]MemberCalendar, error)
+	CreateMemberCalendar(ctx context.Context, familyID, userID int64, name string) (MemberCalendar, error)
 	FamiliesByUser(ctx context.Context, userID int64) ([]Family, error)
 	FamilyForUser(ctx context.Context, familyID, userID int64) (Family, error)
 	CreateFamily(ctx context.Context, userID int64, name, timezone string) (Family, error)
@@ -124,4 +127,22 @@ func (s *Service) UpdateFamily(ctx context.Context, familyID, userID int64, name
 
 func timeParseDate(value string) (any, error) {
 	return time.Parse("2006-01-02", value)
+}
+
+func (s *Service) MemberCalendars(ctx context.Context, familyID, userID int64) ([]MemberCalendar, error) {
+	if _, err := s.Family(ctx, familyID, userID); err != nil {
+		return nil, err
+	}
+	return s.store.MemberCalendars(ctx, familyID)
+}
+
+func (s *Service) CreateMemberCalendar(ctx context.Context, familyID, userID int64, name string) (MemberCalendar, error) {
+	if _, err := s.Family(ctx, familyID, userID); err != nil {
+		return MemberCalendar{}, err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > 60 {
+		return MemberCalendar{}, ErrValidation
+	}
+	return s.store.CreateMemberCalendar(ctx, familyID, userID, name)
 }

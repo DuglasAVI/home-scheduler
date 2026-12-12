@@ -1,7 +1,7 @@
 .PHONY: dev test test-unit test-integration test-e2e frontend-build frontend-test compose-config
 
 dev:
-	docker compose --env-file .env -f docker-compose.yml -f docker-compose.override.yml up -d db
+	docker compose --env-file .env -f docker-compose.yml -f docker-compose.local.yml up -d db
 	set -a; . ./.env; set +a; cd web && npm run dev
 
 frontend-build:

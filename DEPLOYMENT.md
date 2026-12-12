@@ -67,7 +67,10 @@ mkdir -p secrets deploy/certs deploy/acme
 openssl rand -hex 32 > secrets/postgres_password
 install -m 600 /dev/null secrets/telegram_bot_token
 # Вставьте токен BotFather одной строкой в secrets/telegram_bot_token.
-chmod 600 secrets/postgres_password secrets/telegram_bot_token
+# Контейнеры app и worker работают с UID 10001. При обычном Docker
+# Compose файловые секреты монтируются с правами хоста.
+sudo chown 10001:10001 secrets/postgres_password secrets/telegram_bot_token
+sudo chmod 600 secrets/postgres_password secrets/telegram_bot_token
 ```
 
 Создайте `/opt/home-scheduler/.env`:
@@ -78,7 +81,7 @@ APP_PUBLIC_URL=https://VPS_IP
 
 Замените `VPS_IP` на реальный адрес без `https://` только в Caddy environment; в `APP_PUBLIC_URL` схема нужна. Завершающий `/` не добавляйте.
 
-Не копируйте `docker-compose.override.yml` на VPS. Если он случайно попал туда, не передавайте его через `-f`: он открывает PostgreSQL на `5432` и app на `8080` наружу.
+Не копируйте `docker-compose.local.yml` на VPS. Если он случайно попал туда, не передавайте его через `-f`: он открывает локальные порты и отключает защищённые cookie.
 
 Проверьте, что реальные секреты игнорируются Git:
 
@@ -209,6 +212,16 @@ docker compose config --quiet
 - подключает Caddy игры к `home_scheduler_edge`;
 - не содержит реальных паролей в tracked-файлах.
 
+Проверьте доступ к секретам из собранного образа перед первым запуском. Команды проверяют наличие данных без вывода содержимого.
+
+```bash
+docker compose -f docker-compose.yml build app worker
+docker compose -f docker-compose.yml run --rm --no-deps app sh -ec 'test -n "$(cat /run/secrets/postgres_password)"'
+docker compose -f docker-compose.yml run --rm --no-deps worker sh -ec 'test -n "$(cat /run/secrets/telegram_bot_token)"'
+```
+
+При переносе Telegram с Windows сначала выполните там `.\local.cmd stop-bot`. Порядок переноса описан в [инструкции бота](docs/TELEGRAM.md).
+
 ## 7. Первый запуск
 
 Сначала запустите календарь:
@@ -261,10 +274,14 @@ chmod 600 /opt/home-scheduler-backups/manual_*.dump
 
 ## 9. Обновление календаря
 
+Миграция 000002 переносит существующие записи в общий календарь с одинаковыми начальной и конечной датами. Перед обновлением сделайте дамп и остановите старые app и worker. После миграции старый сервер не сможет создавать записи без end_date. Для отката восстановите резервную копию. Down-миграция удаляет личные календари и конечные даты.
+
 ```bash
 cd /opt/home-scheduler
 # Сначала ручной backup из раздела 8.
 git pull --ff-only
+docker compose -f docker-compose.yml build app worker
+docker compose -f docker-compose.yml stop worker app
 docker compose --env-file .env -f docker-compose.yml config --quiet
 docker compose --env-file .env -f docker-compose.yml up -d --build
 docker compose ps

@@ -31,7 +31,9 @@ func (f *fakeStore) ResetStaleSending(context.Context) error { return nil }
 func (f *fakeStore) DuePublications(context.Context, time.Time) ([]store.Publication, error) {
 	return nil, nil
 }
-func (f *fakeStore) MarkPublicationSending(context.Context, int64) error               { return nil }
+func (f *fakeStore) ClaimPublication(context.Context, store.Publication) (bool, error) {
+	return true, nil
+}
 func (f *fakeStore) MarkPublicationSent(context.Context, int64, string, []int64) error { return nil }
 func (f *fakeStore) MarkPublicationSkipped(context.Context, int64, string) error       { return nil }
 func (f *fakeStore) MarkPublicationFailed(context.Context, int64, string, time.Duration, bool) error {

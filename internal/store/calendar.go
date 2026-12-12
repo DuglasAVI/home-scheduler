@@ -147,32 +147,30 @@ type scanner interface {
 
 func scanEntry(row scanner) (calendar.Entry, error) {
 	var e calendar.Entry
-	var date time.Time
-	var start sql.NullString
+	var date, end time.Time
+	var start sql.NullTime
 	var updated time.Time
 	err := row.Scan(&e.ID, &e.FamilyID, &e.Title, &e.Notes, &date, &start, &e.Kind, &e.Status,
-		&e.Color, &e.Version, &e.CreatedBy, &e.UpdatedBy, &updated)
+		&e.Color, &e.Version, &e.CreatedBy, &e.UpdatedBy, &updated, &end, &e.CalendarID)
 	if err != nil {
 		return e, err
 	}
+	e.EndDate = end.Format("2006-01-02")
 	e.EntryDate = date.Format("2006-01-02")
 	if start.Valid {
-		e.StartTime = start.String
-		if len(e.StartTime) >= 5 {
-			e.StartTime = e.StartTime[:5]
-		}
+		e.StartTime = start.Time.Format("15:04")
 	}
 	e.UpdatedAt = updated.Format(time.RFC3339)
 	return e, nil
 }
 
 const entrySelect = `SELECT e.id, e.family_id, e.title, e.notes, e.entry_date, e.start_time,
- e.kind, e.status, e.color, e.version, creator.username, updater.username, e.updated_at
+ e.kind, e.status, e.color, e.version, creator.username, updater.username, e.updated_at, e.end_date, COALESCE(e.calendar_id,0)
  FROM entries e JOIN users creator ON creator.id = e.created_by JOIN users updater ON updater.id = e.updated_by`
 
 func (p *Postgres) ListEntries(ctx context.Context, familyID int64, from, to string) ([]calendar.Entry, error) {
 	rows, err := p.db.QueryContext(ctx, entrySelect+
-		` WHERE e.family_id = $1 AND e.deleted_at IS NULL AND e.entry_date >= $2 AND e.entry_date <= $3
+		` WHERE e.family_id = $1 AND e.deleted_at IS NULL AND e.end_date >= $2 AND e.entry_date <= $3
 		 ORDER BY e.entry_date, e.start_time NULLS FIRST, e.id`, familyID, from, to)
 	if err != nil {
 		return nil, err
@@ -212,11 +210,14 @@ func (p *Postgres) CreateEntry(ctx context.Context, familyID, userID int64, in c
 		return calendar.Entry{}, err
 	}
 	defer tx.Rollback()
+	if err = checkCalendar(ctx, tx, familyID, in.CalendarID); err != nil {
+		return calendar.Entry{}, err
+	}
 	var id int64
 	err = tx.QueryRowContext(ctx,
-		`INSERT INTO entries (family_id, title, notes, entry_date, start_time, kind, status, color, created_by, updated_by)
-		 VALUES ($1,$2,$3,$4,NULLIF($5,'')::time,$6,$7,$8,$9,$9) RETURNING id`,
-		familyID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Status, in.Color, userID).Scan(&id)
+		`INSERT INTO entries (family_id, title, notes, entry_date, start_time, kind, status, color, created_by, updated_by, end_date, calendar_id)
+		 VALUES ($1,$2,$3,$4,NULLIF($5,'')::time,$6,$7,$8,$9,$9,$10,NULLIF($11::bigint,0)) RETURNING id`,
+		familyID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Status, in.Color, userID, in.EndDate, in.CalendarID).Scan(&id)
 	if err != nil {
 		return calendar.Entry{}, err
 	}
@@ -245,13 +246,16 @@ func (p *Postgres) UpdateEntry(ctx context.Context, familyID, entryID, userID in
 	if old.FamilyID != familyID {
 		return calendar.Entry{}, calendar.ErrNotFound
 	}
+	if err = checkCalendar(ctx, tx, familyID, in.CalendarID); err != nil {
+		return calendar.Entry{}, err
+	}
 	if old.Version != in.Version {
 		return calendar.Entry{}, calendar.ErrConflict
 	}
 	_, err = tx.ExecContext(ctx,
 		`UPDATE entries SET title=$2, notes=$3, entry_date=$4, start_time=NULLIF($5,'')::time, kind=$6,
-		 status=$7, color=$8, version=version+1, updated_by=$9, updated_at=now() WHERE id=$1`,
-		entryID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Status, in.Color, userID)
+		 status=$7, color=$8, version=version+1, updated_by=$9, end_date=$10, calendar_id=NULLIF($11::bigint,0), updated_at=now() WHERE id=$1`,
+		entryID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Status, in.Color, userID, in.EndDate, in.CalendarID)
 	if err != nil {
 		return calendar.Entry{}, err
 	}
@@ -317,4 +321,47 @@ func (p *Postgres) EntryHistory(ctx context.Context, familyID, entryID int64) ([
 		revisions = append(revisions, r)
 	}
 	return revisions, rows.Err()
+}
+
+func checkCalendar(ctx context.Context, tx *sql.Tx, familyID, id int64) error {
+	if id == 0 {
+		return nil
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM member_calendars WHERE family_id=$1 AND id=$2)", familyID, id).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return calendar.ErrNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) MemberCalendars(ctx context.Context, familyID int64) ([]calendar.MemberCalendar, error) {
+	rows, err := p.db.QueryContext(ctx, `SELECT c.id, c.name, c.owner_id, u.username
+ FROM member_calendars c JOIN users u ON u.id=c.owner_id
+ WHERE c.family_id=$1 ORDER BY u.username, c.name, c.id`, familyID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []calendar.MemberCalendar{}
+	for rows.Next() {
+		var c calendar.MemberCalendar
+		if err := rows.Scan(&c.ID, &c.Name, &c.OwnerID, &c.Owner); err != nil {
+			return nil, err
+		}
+		list = append(list, c)
+	}
+	return list, rows.Err()
+}
+
+func (p *Postgres) CreateMemberCalendar(ctx context.Context, familyID, userID int64, name string) (calendar.MemberCalendar, error) {
+	var c calendar.MemberCalendar
+	err := p.db.QueryRowContext(ctx, `INSERT INTO member_calendars(family_id,owner_id,name) VALUES($1,$2,$3)
+ RETURNING id,name,owner_id,(SELECT username FROM users WHERE id=$2)`, familyID, userID, name).Scan(&c.ID, &c.Name, &c.OwnerID, &c.Owner)
+	if isUniqueViolation(err) {
+		return c, calendar.ErrValidation
+	}
+	return c, err
 }

@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { api, jsonOptions } from './lib/api';
-import { isoDate, monthDays, viewRange, weekDays } from './lib/dates';
+import { familyToday, isoDate, monthDays, viewRange, weekDays } from './lib/dates';
 import type { Entry, EntryInput, Family, User, View } from './lib/types';
 import { AuthScreen } from './components/AuthScreen';
 import { FamilyOnboarding } from './components/FamilyOnboarding';
 import { CalendarHeader } from './components/CalendarHeader';
+import { CalendarFilters, useCalendars, calendarLabel } from './components/CalendarFilters';
+import { CalendarWeek } from './components/CalendarWeek';
 import { Sticker } from './components/Sticker';
 import { EntryDialog } from './components/EntryDialog';
 import { SettingsDialog } from './components/SettingsDialog';
@@ -17,7 +19,12 @@ export default function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [familyId, setFamilyId] = useState<number | null>(null);
   const [view, setView] = useState<View>('week');
-  const [anchor, setAnchor] = useState(new Date());
+  const [selectedDay, setAnchor] = useState<Date | null>(null);
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [dialogDate, setDialogDate] = useState(new Date());
   const [editing, setEditing] = useState<Entry | null>(null);
   const [entryDialog, setEntryDialog] = useState(false);
@@ -28,10 +35,19 @@ export default function App() {
     api<{ user: User | null }>('/api/me').then((result) => setUser(result.user)).catch(() => setUser(null)).finally(() => setAuthChecked(true));
   }, []);
   useEffect(() => {
-    const unauthorized = () => { setUser(null); setFamilyId(null); };
+    const unauthorized = () => {
+      queryClient.clear();
+      setUser(null);
+      setFamilyId(null);
+      setEntryDialog(false);
+      setSettingsOpen(false);
+      setEditing(null);
+      setToast('');
+      setAnchor(null);
+    };
     window.addEventListener('scheduler:unauthorized', unauthorized);
     return () => window.removeEventListener('scheduler:unauthorized', unauthorized);
-  }, []);
+  }, [queryClient]);
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(''), 3000);
@@ -39,7 +55,7 @@ export default function App() {
   }, [toast]);
 
   const familiesQuery = useQuery({
-    queryKey: ['families'],
+    queryKey: ['families', user?.id],
     queryFn: () => api<{ families: Family[] }>('/api/families'),
     enabled: Boolean(user),
     select: (result) => result.families,
@@ -50,15 +66,23 @@ export default function App() {
     if (family && family.id !== familyId) setFamilyId(family.id);
   }, [family, familyId]);
 
+  const today = familyToday(family?.timezone || 'UTC', now);
+  const anchor = selectedDay ?? today;
   const range = viewRange(anchor, view);
   const entriesQuery = useQuery({
-    queryKey: ['entries', family?.id, range.from, range.to],
+    queryKey: ['entries', user?.id, family?.id, range.from, range.to],
     queryFn: () => api<{ entries: Entry[] }>(`/api/families/${family!.id}/entries?from=${range.from}&to=${range.to}`),
     enabled: Boolean(family),
     select: (result) => result.entries,
-    placeholderData: keepPreviousData,
+    refetchInterval: 30_000,
   });
-  const entries = entriesQuery.data ?? [];
+  const filters = useCalendars(user?.id, family?.id);
+  const entries = (entriesQuery.data ?? []).filter(entry => !filters.hidden.includes(entry.calendarId));
+  const calendarName = (entry: Entry) => {
+    const calendar = filters.calendars.find(c => c.id && c.id === entry.calendarId);
+    if (!calendar) return undefined;
+    return calendar.owner === entry.createdBy ? calendar.name : calendarLabel(calendar);
+  };
 
   const invalidate = async () => {
     await Promise.all([
@@ -80,6 +104,7 @@ export default function App() {
     } else {
       await api(`/api/families/${family.id}/entries`, jsonOptions('POST', input));
     }
+    if (filters.hidden.includes(input.calendarId)) filters.toggle(input.calendarId, true);
     await invalidate();
     setEntryDialog(false);
     setToast(editing ? 'Стикер обновлён' : 'Стикер добавлен');
@@ -95,50 +120,53 @@ export default function App() {
 
   const logout = async () => {
     await api('/api/logout', jsonOptions('POST', {})).catch(() => undefined);
-    queryClient.clear();
-    setUser(null);
-    setFamilyId(null);
+    window.dispatchEvent(new Event('scheduler:unauthorized'));
   };
 
   if (!authChecked) return <main className="loading-page">Открываем холодильник…</main>;
   if (!user) return <AuthScreen onLogin={(loggedIn) => { setUser(loggedIn); queryClient.invalidateQueries({ queryKey: ['families'] }); }} />;
   if (familiesQuery.isLoading) return <main className="loading-page">Ищем семейные стикеры…</main>;
+  if (familiesQuery.isError && !family) return <main className="loading-page"><button className="primary-button" onClick={() => familiesQuery.refetch()}>Не удалось загрузить семьи. Повторить</button></main>;
   if (!family) return <FamilyOnboarding onReady={(created) => { setFamilyId(created.id); queryClient.invalidateQueries({ queryKey: ['families'] }); }} />;
 
-  const entriesFor = (date: Date) => entries.filter((entry) => entry.entryDate === isoDate(date));
+  const entriesFor = (date: Date) => entries.filter(entry => entry.entryDate <= isoDate(date) && entry.endDate >= isoDate(date));
+  const edit = (entry: Entry) => { setEditing(entry); setEntryDialog(true); };
+  const weekProps = {
+    today: isoDate(today), entries, calendarName, onAdd: openNew, onEdit: edit,
+    onDay: (day: Date) => { setAnchor(day); setView('day'); },
+  };
+  const month = view === 'month' ? monthDays(anchor) : [];
 
   return (
     <div className={`app-shell bg-${family.background}`}>
       <CalendarHeader families={families} family={family} user={user} anchor={anchor} view={view}
-        onFamily={setFamilyId} onAnchor={setAnchor} onView={setView} onAdd={() => openNew()}
+        onFamily={(id) => { setFamilyId(id); setAnchor(null); }} onAnchor={setAnchor} onView={setView} onAdd={() => openNew()}
         onSettings={() => setSettingsOpen(true)} onLogout={logout} />
       <main className={`calendar-board view-${view}`}>
+        <CalendarFilters key={family.id} {...filters} />
+        {filters.calendars.every(c => filters.hidden.includes(c.id)) && <p>Выберите календарь, чтобы увидеть записи.</p>}
+        {entriesQuery.isLoading && <div role="status">Загружаем дела…</div>}
         {entriesQuery.isError && <div className="board-error">Не удалось загрузить дела.<button onClick={() => entriesQuery.refetch()}>Повторить</button></div>}
         {view === 'day' && <section className="day-board">
           <div className="day-board-heading"><span>{entriesFor(anchor).length} стикеров</span><button className="text-button" onClick={() => openNew(anchor)}><Plus size={17} />На этот день</button></div>
           <div className="day-stickers">
-            {entriesFor(anchor).map((entry, index) => <Sticker key={entry.id} entry={entry} index={index} onClick={() => { setEditing(entry); setEntryDialog(true); }} />)}
-            {entriesFor(anchor).length === 0 && <button className="empty-day" onClick={() => openNew(anchor)}>День свободен. Наклеить первый стикер?</button>}
+            {entriesFor(anchor).map((entry, index) => <Sticker key={entry.id} entry={entry} calendarName={calendarName(entry)} index={index} onClick={() => edit(entry)} />)}
+            {entriesQuery.isSuccess && filters.calendars.some(c => !filters.hidden.includes(c.id)) && entriesFor(anchor).length === 0 && <button className="empty-day" onClick={() => openNew(anchor)}>День свободен. Наклеить первый стикер?</button>}
           </div>
         </section>}
-        {view === 'week' && <section className="week-grid">
-          {weekDays(anchor).map((day) => <div className={`week-column ${isoDate(day) === isoDate(new Date()) ? 'is-today' : ''}`} key={day.toISOString()}>
-            <div className="column-heading"><button onClick={() => { setAnchor(day); setView('day'); }}>{day.toLocaleDateString('ru-RU', { weekday: 'short', day: 'numeric', month: 'short' })}</button><button className="small-add" aria-label="Добавить на день" onClick={() => openNew(day)}><Plus /></button></div>
-            {entriesFor(day).map((entry, index) => <Sticker key={entry.id} entry={entry} index={index} onClick={() => { setEditing(entry); setEntryDialog(true); }} />)}
-          </div>)}
-        </section>}
+        {view === 'week' && <CalendarWeek {...weekProps} days={weekDays(anchor)} />}
         {view === 'month' && <section className="month-grid">
-          {['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].map((day) => <div className="weekday-label" key={day}>{day}</div>)}
-          {monthDays(anchor).map((day) => <div className={`month-cell ${day.getMonth() !== anchor.getMonth() ? 'outside-month' : ''} ${isoDate(day) === isoDate(new Date()) ? 'is-today' : ''}`} key={day.toISOString()}>
-            <div className="month-day-heading"><button onClick={() => { setAnchor(day); setView('day'); }}>{day.getDate()}</button><button className="small-add" aria-label="Добавить на день" onClick={() => openNew(day)}><Plus /></button></div>
-            {entriesFor(day).map((entry, index) => <Sticker key={entry.id} entry={entry} index={index} onClick={() => { setEditing(entry); setEntryDialog(true); }} />)}
-          </div>)}
+          {['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].map(day => <div className="weekday-label" key={day}>{day}</div>)}
+          {[0, 7, 14, 21, 28, 35].map(start => <CalendarWeek key={isoDate(month[start])} {...weekProps}
+            days={month.slice(start, start + 7)} month={anchor.getMonth()} />)}
         </section>}
       </main>
-      {entryDialog && <EntryDialog key={editing?.id ?? `new-${dialogDate.toISOString()}`} familyId={family.id} entry={editing ?? undefined} initialDate={dialogDate}
+      {entryDialog && <EntryDialog key={editing?.id ?? `new-${dialogDate.toISOString()}`} familyId={family.id}
+        calendars={filters.calendars} defaultCalendarId={filters.calendars.find(c => !filters.hidden.includes(c.id))?.id ?? 0}
+        entry={editing ?? undefined} initialDate={dialogDate}
         onClose={() => setEntryDialog(false)} onSave={saveEntry} onDelete={editing ? deleteEntry : undefined} />}
       {settingsOpen && <SettingsDialog family={family} onClose={() => setSettingsOpen(false)} onFamily={(updated) => {
-        queryClient.setQueryData(['families'], { families: families.map((item) => item.id === updated.id ? updated : item) });
+        queryClient.setQueryData(['families', user.id], { families: families.map((item) => item.id === updated.id ? updated : item) });
         setFamilyId(updated.id);
       }} />}
       {toast && <div className="toast" role="status">{toast}</div>}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isoDate, monthDays, moveAnchor, viewRange, weekDays } from './dates';
+import { familyToday, isoDate, monthDays, moveAnchor, viewRange, weekDays } from './dates';
 
 describe('calendar date ranges', () => {
   const monday = new Date(2026, 11, 14, 12);
@@ -21,4 +21,15 @@ describe('calendar date ranges', () => {
     expect(isoDate(moveAnchor(monday, 'week', -1))).toBe('2026-12-07');
     expect(moveAnchor(monday, 'month', 1).getMonth()).toBe(0);
   });
+});
+
+it('uses the family day across midnight and year boundaries', () => {
+  const instant = new Date('2026-12-31T22:15:00Z');
+  expect(isoDate(familyToday('Europe/Moscow', instant))).toBe('2027-01-01');
+  expect(isoDate(familyToday('America/New_York', instant))).toBe('2026-12-31');
+});
+
+it('falls back to the device day for unsupported zones', () => {
+  const now = new Date(2026, 11, 12);
+  expect(isoDate(familyToday('Local', now))).toBe(isoDate(now));
 });

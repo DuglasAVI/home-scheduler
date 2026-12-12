@@ -6,6 +6,8 @@
 
 - Регистрация и вход по имени и паролю, без почты и подтверждений.
 - Создание семьи и вход остальных участников по одноразовому коду приглашения.
+- Личные календари участников внутри семьи. Все участники могут добавлять и редактировать записи друг друга. Галочки сохраняются для конкретного пользователя и семьи в этом браузере.
+- Многодневные записи. Укажите начало и последнюю дату включительно. В неделе и месяце запись занимает одну полосу на каждую затронутую неделю. Пустая конечная дата означает один день.
 - Дела, события и напоминания на любую дату, необязательное время, заметки, цвет и статус.
 - Представления «День», «Неделя» и «Месяц», адаптивная мобильная раскладка и PWA.
 - Отображение последнего редактора и история версий каждой записи.
@@ -47,6 +49,27 @@ docs/TELEGRAM.md        Настройка бота и публикаций
 DEPLOYMENT.md           Деплой на VPS рядом с life-energy
 ```
 
+## Windows без Docker
+
+В PowerShell из каталога проекта запустите `.\local.cmd start`. Откройте http://127.0.0.1:8080.
+База доступна только локально на порту 55439. Сервер и база работают в фоне до остановки или перезагрузки.
+Данные и логи находятся в `%LOCALAPPDATA%\HomeScheduler`. Чтобы не потерять сеанс, всегда открывайте один и тот же адрес.
+
+| Команда | Действие |
+|---|---|
+| `.\local.cmd status` | Проверить процессы приложения и PostgreSQL |
+| `.\local.cmd build` | Установить зависимости из lock-файла, пересобрать Go и PWA, запустить сервер. Бот останется выключенным |
+| `.\local.cmd bot` | Запустить Telegram с токеном из `secrets\telegram_bot_token` |
+| `.\local.cmd stop-bot` | Остановить только Telegram |
+| `.\local.cmd stop` | Остановить все три процесса с сохранением данных |
+
+На новой машине нужны Go 1.23.4+, Node.js 22 с npm и PostgreSQL 16 с initdb и pg_ctl в PATH.
+Вместо PATH можно распаковать их в `%LOCALAPPDATA%\HomeScheduler\tools` с путями
+`go\bin\go.exe`, `node\npm.cmd` и `postgres\bin\pg_ctl.exe`.
+Первый запуск собирает приложение и инициализирует отдельный кластер PostgreSQL.
+После изменения исходников используйте `.\local.cmd build`.
+У экземпляров из разных каталогов под одной учётной записью Windows общие данные и порты.
+
 ## Быстрый локальный запуск в Docker
 
 Нужны Docker с Compose plugin и `openssl`.
@@ -56,17 +79,17 @@ cp .env.example .env
 openssl rand -hex 32 > secrets/postgres_password
 docker network create home_scheduler_edge
 docker compose --env-file .env \
-  -f docker-compose.yml -f docker-compose.override.yml \
+  -f docker-compose.yml -f docker-compose.local.yml \
   up -d --build app db backup
 ```
 
-Откройте `http://localhost:8080`. Override-файл включает локальные порты и небезопасные cookie только для HTTP. **Не копируйте `docker-compose.override.yml` на VPS.**
+Откройте `http://localhost:8080`. Override-файл включает локальные порты и небезопасные cookie только для HTTP. **Не копируйте `docker-compose.local.yml` на VPS.**
 
 Команда выше не запускает Telegram worker, поэтому токен для первого запуска интерфейса не нужен. Для запуска всего стека сначала настройте `secrets/telegram_bot_token` по [инструкции Telegram](docs/TELEGRAM.md), затем:
 
 ```bash
 docker compose --env-file .env \
-  -f docker-compose.yml -f docker-compose.override.yml up -d --build
+  -f docker-compose.yml -f docker-compose.local.yml up -d --build
 ```
 
 ## Разработка и тесты
@@ -94,7 +117,7 @@ export TEST_DATABASE_URL='postgres://scheduler:password@localhost:5432/home_sche
 E2E_SCREENSHOT_DIR=/tmp/home-scheduler-screens make test-e2e
 ```
 
-Перед коммитом обязателен полный `make test`. CI также проверяет frontend, unit, integration, E2E, Compose config и Docker build.
+Перед коммитом запускайте `make test`. Перед деплоем дополнительно проверяйте конфигурацию Compose и сборку Docker.
 
 ## Основные правила данных и безопасности
 

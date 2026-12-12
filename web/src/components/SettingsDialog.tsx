@@ -16,6 +16,7 @@ export function SettingsDialog({ family, onClose, onFamily }: { family: Family; 
   const loadChats = async () => {
     const result = await api<{ chats: TelegramSettings[] }>(`/api/families/${family.id}/telegram`);
     setChats(result.chats);
+    setError('');
   };
   useEffect(() => { loadChats().catch((reason) => setError(reason.message)); }, [family.id]);
 
@@ -64,7 +65,7 @@ export function SettingsDialog({ family, onClose, onFamily }: { family: Family; 
         <section>
           <h3>Участники</h3>
           <p>Создайте одноразовый код и отправьте его члену семьи. Он действует 7 дней.</p>
-          <button className="secondary-button" onClick={createInvite}>Создать приглашение</button>
+          <button className="secondary-button" onClick={() => createInvite().catch(reason => setError(reason.message))}>Создать приглашение</button>
           {invite && <div className="secret-code"><span>Код приглашения</span><output>{invite}</output></div>}
         </section>
         <section className="telegram-settings">
@@ -74,7 +75,8 @@ export function SettingsDialog({ family, onClose, onFamily }: { family: Family; 
             <li>Создайте здесь код и отправьте в чат команду <code>/connect КОД</code>.</li>
             <li>После подключения включите ежедневные и еженедельные публикации.</li>
           </ol>
-          <button className="secondary-button" onClick={createConnectCode}>Создать код подключения</button>
+          <button className="secondary-button" onClick={() => createConnectCode().catch(reason => setError(reason.message))}>Создать код подключения</button>
+          <button className="text-button refresh-chats" onClick={() => loadChats().catch(reason => setError(reason.message))}>Обновить список чатов</button>
           {connectCode && <div className="secret-code"><span>Действует 15 минут</span><output>/connect {connectCode}</output></div>}
           {chats.map((chat, index) => <div className="chat-config" key={chat.id}>
             <h4>{chat.title || `Семейный чат ${index + 1}`}</h4>
@@ -83,6 +85,7 @@ export function SettingsDialog({ family, onClose, onFamily }: { family: Family; 
             <label className="check-label"><input type="checkbox" checked={chat.weeklyEnabled} onChange={(event) => setChats(chats.map((item) => item.id === chat.id ? { ...item, weeklyEnabled: event.target.checked } : item))} />Дела на неделю, по понедельникам</label>
             <label>Время<input type="time" value={chat.weeklyTime} onChange={(event) => setChats(chats.map((item) => item.id === chat.id ? { ...item, weeklyTime: event.target.value } : item))} /></label>
             <label>Часовой пояс<input value={chat.timezone} onChange={(event) => setChats(chats.map((item) => item.id === chat.id ? { ...item, timezone: event.target.value } : item))} /></label>
+            <label className="check-label"><input type="checkbox" checked={chat.includePersonal} onChange={(event) => setChats(chats.map(item => item.id === chat.id ? { ...item, includePersonal: event.target.checked } : item))} />Включать личные календари всех участников</label>
             <label className="check-label"><input type="checkbox" checked={chat.skipEmpty} onChange={(event) => setChats(chats.map((item) => item.id === chat.id ? { ...item, skipEmpty: event.target.checked } : item))} />Не отправлять сообщение, если дел нет</label>
             <button className="secondary-button" onClick={() => saveChat(chat)}>Сохранить расписание</button>
           </div>)}

@@ -163,3 +163,41 @@ func (s *Server) entryHistory(w http.ResponseWriter, r *http.Request, user auth.
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revisions": history})
 }
+
+func (s *Server) memberCalendars(w http.ResponseWriter, r *http.Request, user auth.User) {
+	id, ok := pathID(r, "familyID")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "Некорректная семья")
+		return
+	}
+	list, err := s.calendar.MemberCalendars(r.Context(), id, user.ID)
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"calendars": list})
+}
+
+func (s *Server) createMemberCalendar(w http.ResponseWriter, r *http.Request, user auth.User) {
+	id, ok := pathID(r, "familyID")
+	if !ok {
+		writeError(w, http.StatusBadRequest, "Некорректная семья")
+		return
+	}
+	var input struct {
+		Name string `json:"name"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	c, err := s.calendar.CreateMemberCalendar(r.Context(), id, user.ID, input.Name)
+	if err == calendar.ErrValidation {
+		writeError(w, http.StatusBadRequest, "Укажите уникальное название длиной до 60 символов")
+		return
+	}
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"calendar": c})
+}

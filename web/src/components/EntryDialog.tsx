@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { api } from '../lib/api';
 import { isoDate } from '../lib/dates';
-import type { Entry, EntryInput, Revision } from '../lib/types';
+import type { Entry, EntryInput, Revision, MemberCalendar } from '../lib/types';
+import { calendarLabel } from './CalendarFilters';
 import { Dialog } from './Dialog';
 
 const colors = ['#fffcc4', '#ffcedb', '#aadcff', '#ffdbda', '#d8edc2', '#d9d1ef'];
@@ -12,6 +13,8 @@ const schema = z.object({
   title: z.string().trim().min(1, 'Введите название').max(160),
   notes: z.string().max(5000),
   entryDate: z.string().min(10),
+  endDate: z.string(),
+  calendarId: z.number(),
   startTime: z.string(),
   kind: z.enum(['task', 'event', 'reminder']),
   status: z.enum(['open', 'done']),
@@ -21,6 +24,8 @@ type Fields = z.infer<typeof schema>;
 
 type Props = {
   familyId: number;
+  calendars: MemberCalendar[];
+  defaultCalendarId: number;
   entry?: Entry;
   initialDate: Date;
   onClose: () => void;
@@ -28,15 +33,17 @@ type Props = {
   onDelete?: () => Promise<void>;
 };
 
-export function EntryDialog({ familyId, entry, initialDate, onClose, onSave, onDelete }: Props) {
+export function EntryDialog({ familyId, calendars, defaultCalendarId, entry, initialDate, onClose, onSave, onDelete }: Props) {
   const [error, setError] = useState('');
   const [history, setHistory] = useState<Revision[] | null>(null);
   const { register, handleSubmit, watch, setValue, formState } = useForm<Fields>({
     resolver: zodResolver(schema),
     defaultValues: entry ? {
+      calendarId: entry.calendarId, endDate: entry.endDate === entry.entryDate ? '' : entry.endDate,
       title: entry.title, notes: entry.notes, entryDate: entry.entryDate, startTime: entry.startTime,
       kind: entry.kind, status: entry.status, color: entry.color,
     } : {
+      calendarId: defaultCalendarId, endDate: '',
       title: '', notes: '', entryDate: isoDate(initialDate), startTime: '', kind: 'task', status: 'open', color: colors[0],
     },
   });
@@ -45,7 +52,7 @@ export function EntryDialog({ familyId, entry, initialDate, onClose, onSave, onD
   const submit = handleSubmit(async (fields) => {
     setError('');
     try {
-      await onSave({ ...fields, version: entry?.version ?? 1 });
+      await onSave({ ...fields, endDate: fields.endDate || fields.entryDate, version: entry?.version ?? 1 });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Не удалось сохранить');
     }
@@ -60,10 +67,19 @@ export function EntryDialog({ familyId, entry, initialDate, onClose, onSave, onD
   return (
     <Dialog title={entry ? 'Изменить стикер' : 'Новый стикер'} onClose={onClose}>
       <form onSubmit={submit} className="entry-form">
+        {entry && <div className="entry-byline">
+          <span>Автор · <strong>{entry.createdBy}</strong></span>
+          {entry.version > 1 && <span>Последнее изменение · <strong>{entry.updatedBy}</strong></span>}
+        </div>}
         <label>Название<input autoFocus maxLength={160} {...register('title')} placeholder="Например, купить продукты" /></label>
         {formState.errors.title && <span className="field-error">{formState.errors.title.message}</span>}
         <div className="form-grid">
-          <label>День<input type="date" {...register('entryDate')} required /></label>
+          <label>Начало<input type="date" {...register('entryDate')} required /></label>
+          <label>До (включительно)<input type="date" min={watch('entryDate')} {...register('endDate')} /></label>
+          <label>Календарь<select {...register('calendarId', { valueAsNumber: true })}>
+            {calendars.map(c => <option key={c.id} value={c.id}>{calendarLabel(c)}</option>)}
+            {entry && !calendars.some(c => c.id === entry.calendarId) && <option value={entry.calendarId}>Календарь участника</option>}
+          </select></label>
           <label>Время<input type="time" {...register('startTime')} /></label>
           <label>Тип<select {...register('kind')}><option value="task">Дело</option><option value="event">Событие</option><option value="reminder">Напоминание</option></select></label>
           <label>Статус<select {...register('status')}><option value="open">В работе</option><option value="done">Выполнено</option></select></label>

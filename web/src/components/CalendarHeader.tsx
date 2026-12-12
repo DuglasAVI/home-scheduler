@@ -9,7 +9,7 @@ type Props = {
   anchor: Date;
   view: View;
   onFamily: (id: number) => void;
-  onAnchor: (date: Date) => void;
+  onAnchor: (date: Date | null) => void;
   onView: (view: View) => void;
   onAdd: () => void;
   onSettings: () => void;
@@ -35,7 +35,7 @@ export function CalendarHeader(props: Props) {
       <div className="calendar-toolbar">
         <div className="date-navigation">
           <button className="icon-button" aria-label="Назад" onClick={() => props.onAnchor(moveAnchor(props.anchor, props.view, -1))}><ChevronLeft /></button>
-          <button className="today-button" onClick={() => props.onAnchor(new Date())}>Сегодня</button>
+          <button className="today-button" onClick={() => props.onAnchor(null)}>Сегодня</button>
           <button className="icon-button" aria-label="Вперёд" onClick={() => props.onAnchor(moveAnchor(props.anchor, props.view, 1))}><ChevronRight /></button>
           <h1>{viewTitle(props.anchor, props.view)}</h1>
         </div>

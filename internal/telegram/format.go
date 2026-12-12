@@ -33,10 +33,14 @@ func FormatPublication(entries []calendar.Entry, kind, localDate, publicURL stri
 	}
 	currentDay := ""
 	for _, entry := range entries {
-		if kind == "weekly" && entry.EntryDate != currentDay {
-			day, _ := time.Parse("2006-01-02", entry.EntryDate)
+		displayDay := entry.EntryDate
+		if displayDay < localDate {
+			displayDay = localDate
+		}
+		if kind == "weekly" && displayDay != currentDay {
+			day, _ := time.Parse("2006-01-02", displayDay)
 			fmt.Fprintf(&b, "\n%s, %s\n", weekdays[int(day.Weekday())], humanDate(day))
-			currentDay = entry.EntryDate
+			currentDay = displayDay
 		}
 		b.WriteString("\n")
 		if entry.StartTime != "" {
@@ -45,6 +49,11 @@ func FormatPublication(entries []calendar.Entry, kind, localDate, publicURL stri
 			b.WriteString("• ")
 		}
 		b.WriteString(entry.Title)
+		if entry.EndDate > entry.EntryDate {
+			start, _ := time.Parse("2006-01-02", entry.EntryDate)
+			end, _ := time.Parse("2006-01-02", entry.EndDate)
+			fmt.Fprintf(&b, " (%s — %s)", humanDate(start), humanDate(end))
+		}
 		if entry.Status == "done" {
 			b.WriteString(" [выполнено]")
 		}
