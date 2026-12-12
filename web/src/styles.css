@@ -213,10 +213,10 @@ input[type='checkbox'] { width: 22px; min-height: 22px; accent-color: var(--bran
 
 .refresh-chats { display: flex; }
 
-.calendar-filters, .calendar-filters label { display: flex; align-items: center; flex-wrap: wrap; }
+.calendar-filters, .calendar-filters > label { display: flex; align-items: center; flex-wrap: wrap; }
 .calendar-filters { gap: 4px 20px; margin-bottom: 12px; }
-.calendar-filters label { gap: 7px; cursor: pointer; min-height: 44px; font-size: 15px; font-weight: 750; overflow-wrap: anywhere; }
-.calendar-filters input { width: 18px; height: 18px; min-height: 18px; margin: 0; }
+.calendar-filters > label { gap: 7px; cursor: pointer; min-height: 44px; font-size: 15px; font-weight: 750; overflow-wrap: anywhere; }
+.calendar-filters > label > input[type='checkbox'] { width: 18px; height: 18px; min-height: 18px; margin: 0; }
 .sticker-calendar, .sticker-dates { font-size: 12px; overflow-wrap: anywhere; color: var(--muted); }
 .month-week, .range-grid { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .month-cell.date-cell, .week-column.date-cell { min-height: 0; padding-block: 0; border-bottom: none; }
@@ -237,7 +237,7 @@ input[type='checkbox'] { width: 22px; min-height: 22px; accent-color: var(--bran
 }
 @media (max-width: 760px) {
   .calendar-filters { gap: 2px 12px; }
-  .calendar-filters label { font-size: 14px; }
+  .calendar-filters > label { font-size: 14px; }
   .month-cell.entries-cell { min-height: 46px; }
   .month-cell .sticker-calendar { display: none; }
   .range-sticker { margin-inline: 1px; padding: 4px; line-height: 1.2; }

@@ -98,6 +98,19 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	click(t, page, "Закрыть")
 
 	click(t, page, "Личный календарь", true)
+	for _, width := range []int{320, 375, 1440} {
+		if err := page.SetViewportSize(width, 812); err != nil {
+			t.Fatal(err)
+		}
+		fits, err := page.Evaluate(`() => {
+            const field = document.querySelector('dialog input[name="name"]');
+            const form = field.form;
+            return field.offsetWidth >= form.clientWidth - 2 && form.scrollWidth <= form.clientWidth;
+        }`)
+		if err != nil || fits != true {
+			t.Fatalf("calendar name input should fill the form at %dpx: %v", width, err)
+		}
+	}
 	fillLabel(t, page, "Название календаря", "Работа")
 	click(t, page, "Создать календарь", true)
 	filter := page.GetByLabel("Семья Тест · Работа")
