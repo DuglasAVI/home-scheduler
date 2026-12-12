@@ -11,6 +11,9 @@ import (
 )
 
 type Store interface {
+	ReminderChats(context.Context) ([]store.TelegramBinding, error)
+	ClaimReminder(context.Context, int64, int64, int, time.Time, time.Time) (bool, error)
+	FinishReminder(context.Context, int64, int64, time.Time, *time.Time) error
 	TelegramBinding(context.Context, int64) (store.TelegramBinding, error)
 	DisconnectTelegramChat(context.Context, int64, int64) error
 	EnabledTelegramChats(ctx context.Context) ([]calendar.TelegramSettings, error)
@@ -69,8 +72,12 @@ func (w *Worker) RunOnce(ctx context.Context) {
 	if err := w.store.ResetStaleSending(ctx); err != nil {
 		w.log.Error("recover stale publications", "error", err)
 	}
+	w.reminders(ctx)
 	w.scheduleDue(ctx)
 	w.processDue(ctx)
+	if err := w.store.SetWorkerState(ctx, "heartbeat", w.now().Unix()); err != nil {
+		w.log.Error("heartbeat", "error", err)
+	}
 }
 
 func (w *Worker) scheduleDue(ctx context.Context) {
@@ -193,6 +200,9 @@ func (w *Worker) pollLoop(ctx context.Context) {
 				}
 			}
 			continue
+		}
+		if err := w.store.SetWorkerState(ctx, "telegram_poll", w.now().Unix()); err != nil {
+			w.log.Error("save poll time", "error", err)
 		}
 		for _, update := range updates {
 			offset = update.UpdateID + 1

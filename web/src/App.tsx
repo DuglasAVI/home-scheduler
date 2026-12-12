@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
+import { addDays, differenceInCalendarDays, parseISO } from 'date-fns';
+import { EntryBrowser } from './components/EntryBrowser';
+import { Plus, Search, Trash2 } from 'lucide-react';
 import { api, jsonOptions } from './lib/api';
 import { familyToday, isoDate, monthDays, viewRange, weekDays } from './lib/dates';
 import type { Entry, EntryInput, Family, User, View } from './lib/types';
@@ -28,6 +30,7 @@ export default function App() {
   const [dialogDate, setDialogDate] = useState(new Date());
   const [editing, setEditing] = useState<Entry | null>(null);
   const [entryDialog, setEntryDialog] = useState(false);
+  const [browser, setBrowser] = useState<'search' | 'trash' | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState('');
 
@@ -41,6 +44,7 @@ export default function App() {
       setFamilyId(null);
       setEntryDialog(false);
       setSettingsOpen(false);
+      setBrowser(null);
       setEditing(null);
       setToast('');
       setAnchor(null);
@@ -64,6 +68,12 @@ export default function App() {
   const families = useMemo(() => familiesQuery.data ?? [], [familiesQuery.data]);
   const family = families.find((item) => item.id === familyId) ?? families[0];
   useEffect(() => {
+    if (familyId !== null && family?.id !== familyId) {
+      setEntryDialog(false);
+      setEditing(null);
+      setBrowser(null);
+      setSettingsOpen(false);
+    }
     if (family && family.id !== familyId) setFamilyId(family.id);
   }, [family, familyId]);
 
@@ -111,12 +121,12 @@ export default function App() {
     setToast(editing ? 'Стикер обновлён' : 'Стикер добавлен');
   };
 
-  const deleteEntry = async () => {
+  const deleteEntry = async (occurrence?: string) => {
     if (!family || !editing) return;
-    await api(`/api/families/${family.id}/entries/${editing.id}?version=${editing.version}`, { method: 'DELETE' });
+    await api(`/api/families/${family.id}/entries/${editing.id}?version=${editing.version}&occurrence=${occurrence || ''}`, { method: 'DELETE' });
     await invalidate();
     setEntryDialog(false);
-    setToast('Стикер удалён');
+    setToast('Запись в корзине');
   };
 
   const logout = async () => {
@@ -132,7 +142,23 @@ export default function App() {
 
   const entriesFor = (date: Date) => entries.filter(entry => entry.entryDate <= isoDate(date) && entry.endDate >= isoDate(date));
   const edit = (entry: Entry) => { setEditing(entry); setEntryDialog(true); };
+  const move = async (entry: Entry, date: string) => {
+    if (date === entry.entryDate) return;
+    if (entry.seriesStart && !window.confirm('Перенести только этот повтор?')) return;
+    const duration = differenceInCalendarDays(parseISO(entry.endDate), parseISO(entry.entryDate));
+    const input: EntryInput = {
+      title: entry.title, notes: entry.notes, calendarId: entry.calendarId, startTime: entry.startTime,
+      entryDate: date, endDate: isoDate(addDays(parseISO(date), duration)), version: entry.version,
+      remindMinutes: entry.remindMinutes, repeat: 'none', occurrence: entry.seriesStart ? entry.entryDate : undefined,
+    };
+    try {
+      await api('/api/families/' + family.id + '/entries/' + entry.id, jsonOptions('PUT', input));
+      await invalidate();
+      setToast('Перенесено на ' + date.split('-').reverse().join('.'));
+    } catch (reason) { setToast(reason instanceof Error ? reason.message : 'Не удалось перенести'); }
+  };
   const weekProps = {
+    onMove: move,
     today: isoDate(today), entries, calendarName, onAdd: openNew, onEdit: edit,
     onDay: (day: Date) => { setAnchor(day); setView('day'); },
   };
@@ -144,14 +170,22 @@ export default function App() {
         onFamily={(id) => { setFamilyId(id); setAnchor(null); }} onAnchor={setAnchor} onView={setView} onAdd={() => openNew()}
         onSettings={() => setSettingsOpen(true)} onLogout={logout} />
       <main className={`calendar-board view-${view}`}>
-        <CalendarFilters key={family.id} {...filters} />
+        <div className="board-tools">
+          <CalendarFilters key={family.id} {...filters} />
+          <div className="board-buttons">
+            <button className="text-button" onClick={() => setBrowser('search')}><Search size={17} />Поиск</button>
+            <button className="text-button" onClick={() => setBrowser('trash')}><Trash2 size={17} />Корзина</button>
+          </div>
+        </div>
+        {browser && <EntryBrowser key={family.id} familyId={family.id} trash={browser === 'trash'} calendars={filters.calendars}
+          onClose={() => setBrowser(null)} refresh={invalidate} onOpen={entry => { setBrowser(null); edit(entry); }} />}
         {filters.calendars.every(c => filters.hidden.includes(c.id)) && <p>Выберите календарь, чтобы увидеть записи.</p>}
-        {entriesQuery.isLoading && <div role="status">Загружаем дела…</div>}
-        {entriesQuery.isError && <div className="board-error">Не удалось загрузить дела.<button onClick={() => entriesQuery.refetch()}>Повторить</button></div>}
+        {entriesQuery.isLoading && <div role="status">Загружаем записи…</div>}
+        {entriesQuery.isError && <div className="board-error">Не удалось загрузить записи.<button onClick={() => entriesQuery.refetch()}>Повторить</button></div>}
         {view === 'day' && <section className="day-board">
           <div className="day-board-heading"><span>{entriesFor(anchor).length} стикеров</span><button className="text-button" onClick={() => openNew(anchor)}><Plus size={17} />На этот день</button></div>
           <div className="day-stickers">
-            {entriesFor(anchor).map((entry, index) => <Sticker key={entry.id} entry={entry} calendarName={calendarName(entry)} index={index} onClick={() => edit(entry)} />)}
+            {entriesFor(anchor).map((entry, index) => <Sticker key={entry.id + entry.entryDate} entry={entry} calendarName={calendarName(entry)} index={index} onClick={() => edit(entry)} />)}
             {entriesQuery.isSuccess && filters.calendars.some(c => !filters.hidden.includes(c.id)) && entriesFor(anchor).length === 0 && <button className="empty-day" onClick={() => openNew(anchor)}>День свободен. Наклеить первый стикер?</button>}
           </div>
         </section>}
@@ -162,11 +196,11 @@ export default function App() {
             days={month.slice(start, start + 7)} month={anchor.getMonth()} />)}
         </section>}
       </main>
-      {entryDialog && <EntryDialog key={editing?.id ?? `new-${dialogDate.toISOString()}`} familyId={family.id}
+      {entryDialog && <EntryDialog timezone={family.timezone} key={editing?.id ?? `new-${dialogDate.toISOString()}`} familyId={family.id}
         calendars={filters.calendars} defaultCalendarId={filters.calendars.find(c => !filters.hidden.includes(c.id))?.id ?? 0}
         entry={editing ?? undefined} initialDate={dialogDate}
         onClose={() => setEntryDialog(false)} onSave={saveEntry} onDelete={editing ? deleteEntry : undefined} />}
-      {settingsOpen && <SettingsDialog family={family} onClose={() => setSettingsOpen(false)} onFamily={(updated) => {
+      {settingsOpen && <SettingsDialog userId={user.id} calendars={filters.allCalendars} family={family} onClose={() => setSettingsOpen(false)} onFamily={(updated) => {
         queryClient.setQueryData(['families', user.id], { families: families.map((item) => item.id === updated.id ? updated : item) });
         queryClient.invalidateQueries({ queryKey: ['entries', user.id, updated.id] });
         setFamilyId(updated.id);

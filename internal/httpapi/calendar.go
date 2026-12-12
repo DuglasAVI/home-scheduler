@@ -143,7 +143,7 @@ func (s *Server) deleteEntry(w http.ResponseWriter, r *http.Request, user auth.U
 		writeError(w, http.StatusBadRequest, "некорректная запись")
 		return
 	}
-	if err := s.calendar.DeleteEntry(r.Context(), familyID, entryID, user.ID, version); err != nil {
+	if err := s.calendar.DeleteEntry(r.Context(), familyID, entryID, user.ID, version, r.URL.Query().Get("occurrence")); err != nil {
 		s.serviceError(w, err)
 		return
 	}
@@ -213,11 +213,22 @@ func (s *Server) updateMemberCalendar(w http.ResponseWriter, r *http.Request, us
 	}
 	var input struct {
 		Color string `json:"color"`
+		Name  string `json:"name"`
+		State string `json:"state"`
 	}
 	if !decode(w, r, &input) {
 		return
 	}
-	if err := s.calendar.UpdateMemberCalendarColor(r.Context(), familyID, user.ID, calendarID, input.Color); err != nil {
+	if _, err := s.calendar.Family(r.Context(), familyID, user.ID); err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	if input.Name != "" || input.State != "" {
+		if err := s.store.ManageCalendar(r.Context(), familyID, user.ID, calendarID, input.Name, input.State); err != nil {
+			s.serviceError(w, err)
+			return
+		}
+	} else if err := s.calendar.UpdateMemberCalendarColor(r.Context(), familyID, user.ID, calendarID, input.Color); err != nil {
 		s.serviceError(w, err)
 		return
 	}

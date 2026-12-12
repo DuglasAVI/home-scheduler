@@ -55,3 +55,19 @@ func (p *Postgres) RevokeSession(ctx context.Context, tokenHash []byte) error {
 		`UPDATE sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL`, tokenHash)
 	return err
 }
+
+func (p *Postgres) ChangePassword(ctx context.Context, userID int64, oldHash, newHash string, keep []byte) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var id int64
+	if err = tx.QueryRowContext(ctx, "UPDATE users SET pass_hash=$3 WHERE id=$1 AND pass_hash=$2 RETURNING id", userID, oldHash, newHash).Scan(&id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND token_hash<>$2 AND revoked_at IS NULL", userID, keep); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

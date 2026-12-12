@@ -3,7 +3,7 @@ package calendar
 import "testing"
 
 func validInput() EntryInput {
-	return EntryInput{Title: "Позвонить бабушке", EntryDate: "2027-01-15", Kind: "reminder", Status: "open", Color: "#fffcc4"}
+	return EntryInput{Title: "Позвонить бабушке", EntryDate: "2027-01-15", Kind: "reminder", Color: "#fffcc4"}
 }
 
 func TestValidateEntry(t *testing.T) {

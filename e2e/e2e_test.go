@@ -87,12 +87,18 @@ func TestFamilyCalendarJourney(t *testing.T) {
 		t.Fatalf("invalid time %q: %v", value, err)
 	}
 	fillLabel(t, page, "Название", "Купить молоко и хлеб")
-	if _, err := page.GetByLabel("Статус").SelectOption(playwright.SelectOptionValues{Values: &[]string{"done"}}); err != nil {
+	if err := page.GetByLabel("Напомнить в Telegram").Check(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := page.GetByLabel("Когда напомнить").SelectOption(playwright.SelectOptionValues{Values: &[]string{"30"}}); err != nil {
 		t.Fatal(err)
 	}
 	click(t, page, "Сохранить")
 	visible(t, page.GetByText("Купить молоко и хлеб", playwright.PageGetByTextOptions{Exact: playwright.Bool(true)}).First())
 	page.GetByRole("button", playwright.PageGetByRoleOptions{Name: "Изменить: Купить молоко и хлеб"}).Click()
+	if v, err := page.GetByLabel("Когда напомнить").InputValue(); err != nil || v != "30" {
+		t.Fatalf("reminder %s: %v", v, err)
+	}
 	click(t, page, "Показать историю изменений")
 	visible(t, page.GetByText("создал(а)", playwright.PageGetByTextOptions{Exact: playwright.Bool(false)}).First())
 	click(t, page, "Закрыть")
@@ -211,6 +217,26 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	visible(t, page.GetByText("Купить молоко и хлеб", playwright.PageGetByTextOptions{Exact: playwright.Bool(true)}).First())
 	checkColor(t, page, ".sticker", "rgb(255, 206, 219)")
 	checkColor(t, page, ".range-sticker", "rgb(217, 209, 239)")
+	target := page.Locator(".entries-cell:not(:has(.sticker))").First()
+	dropDate, err := target.GetAttribute("data-day")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := page.Locator(".sticker").First().DragTo(target); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, page.Locator(".entries-cell[data-day='"+dropDate+"'] .sticker"))
+	click(t, page, "Поиск", true)
+	fillLabel(t, page, "Найти запись", "Два литра")
+	click(t, page, "Открыть", true)
+	page.Once("dialog", func(d playwright.Dialog) { _ = d.Accept() })
+	click(t, page, "Удалить", true)
+	visible(t, page.GetByText("Запись в корзине"))
+	click(t, page, "Корзина", true)
+	click(t, page, "Восстановить", true)
+	visible(t, page.GetByText("Корзина пуста"))
+	click(t, page, "Закрыть")
+	visible(t, page.Locator(".sticker"))
 	if len(consoleErrors) != 0 {
 		t.Fatalf("browser console errors: %#v", consoleErrors)
 	}

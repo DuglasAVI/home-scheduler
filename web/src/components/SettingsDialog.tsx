@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { api, jsonOptions } from '../lib/api';
-import type { Family, TelegramSettings } from '../lib/types';
+import type { Family, MemberCalendar, TelegramSettings } from '../lib/types';
 import { CalendarColor } from './CalendarColor';
+import { Management } from './Management';
 import { Dialog } from './Dialog';
 
-export function SettingsDialog({ family, onClose, onFamily }: { family: Family; onClose: () => void; onFamily: (family: Family) => void }) {
+export function SettingsDialog({ family, userId, calendars, onClose, onFamily }: { family: Family; userId: number; calendars: MemberCalendar[]; onClose: () => void; onFamily: (family: Family) => void }) {
   const [name, setName] = useState(family.name);
   const [timezone, setTimezone] = useState(family.timezone);
   const [color, setColor] = useState(family.color);
@@ -66,11 +67,12 @@ export function SettingsDialog({ family, onClose, onFamily }: { family: Family; 
           </form>
         </section>
         <section>
-          <h3>Участники</h3>
+          <h3>Приглашения</h3>
           <p>Создайте одноразовый код и отправьте его члену семьи. Он действует 7 дней.</p>
           <button className="secondary-button" onClick={() => createInvite().catch(reason => setError(reason.message))}>Создать приглашение</button>
           {invite && <div className="secret-code"><span>Код приглашения</span><output>{invite}</output></div>}
         </section>
+        <Management family={family} userId={userId} calendars={calendars} />
         <section className="telegram-settings">
           <h3>Telegram</h3>
           <ol className="connect-steps">

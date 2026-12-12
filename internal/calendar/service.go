@@ -19,7 +19,7 @@ type Store interface {
 	ListEntries(ctx context.Context, familyID int64, from, to string) ([]Entry, error)
 	CreateEntry(ctx context.Context, familyID, userID int64, in EntryInput) (Entry, error)
 	UpdateEntry(ctx context.Context, familyID, entryID, userID int64, in EntryInput) (Entry, error)
-	DeleteEntry(ctx context.Context, familyID, entryID, userID int64, version int) error
+	DeleteEntry(ctx context.Context, familyID, entryID, userID int64, version int, occurrence string) error
 	EntryHistory(ctx context.Context, familyID, entryID int64) ([]Revision, error)
 	UpdateFamily(ctx context.Context, familyID int64, name, timezone, background, color string) (Family, error)
 }
@@ -76,6 +76,11 @@ func (s *Service) Entries(ctx context.Context, familyID, userID int64, from, to 
 	if _, err := timeParseDate(to); err != nil {
 		return nil, ErrValidation
 	}
+	start, _ := time.Parse(time.DateOnly, from)
+	end, _ := time.Parse(time.DateOnly, to)
+	if end.Before(start) || end.Sub(start) > 366*24*time.Hour {
+		return nil, ErrValidation
+	}
 	return s.store.ListEntries(ctx, familyID, from, to)
 }
 
@@ -102,11 +107,11 @@ func (s *Service) UpdateEntry(ctx context.Context, familyID, entryID, userID int
 	return s.store.UpdateEntry(ctx, familyID, entryID, userID, in)
 }
 
-func (s *Service) DeleteEntry(ctx context.Context, familyID, entryID, userID int64, version int) error {
+func (s *Service) DeleteEntry(ctx context.Context, familyID, entryID, userID int64, version int, occurrence string) error {
 	if _, err := s.store.FamilyForUser(ctx, familyID, userID); err != nil {
 		return err
 	}
-	return s.store.DeleteEntry(ctx, familyID, entryID, userID, version)
+	return s.store.DeleteEntry(ctx, familyID, entryID, userID, version, occurrence)
 }
 
 func (s *Service) History(ctx context.Context, familyID, entryID, userID int64) ([]Revision, error) {
@@ -117,7 +122,8 @@ func (s *Service) History(ctx context.Context, familyID, entryID, userID int64) 
 }
 
 func (s *Service) UpdateFamily(ctx context.Context, familyID, userID int64, name, timezone, background, color string) (Family, error) {
-	if _, err := s.store.FamilyForUser(ctx, familyID, userID); err != nil {
+	f, err := s.Family(ctx, familyID, userID)
+	if err != nil {
 		return Family{}, err
 	}
 	if err := ValidateFamily(name, timezone, background); err != nil {
@@ -126,7 +132,9 @@ func (s *Service) UpdateFamily(ctx context.Context, familyID, userID int64, name
 	if color != "" && !colorPattern.MatchString(color) {
 		return Family{}, ErrValidation
 	}
-	return s.store.UpdateFamily(ctx, familyID, name, timezone, background, color)
+	updated, err := s.store.UpdateFamily(ctx, familyID, name, timezone, background, color)
+	updated.Role = f.Role
+	return updated, err
 }
 
 func timeParseDate(value string) (any, error) {

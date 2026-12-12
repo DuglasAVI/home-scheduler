@@ -96,7 +96,6 @@ input[type='checkbox'] { width: 22px; min-height: 22px; accent-color: var(--bran
 .sticker { --sticker-color: #fffcc4; --sticker-turn: 0deg; position: relative; width: 100%; min-height: 112px; display: flex; flex-direction: column; align-items: stretch; gap: 7px; margin: 0 0 12px; padding: 22px 14px 12px; border: 0; border-radius: 1px; background: var(--sticker-color); color: var(--text); box-shadow: 3px 4px 0 oklch(0.25 0.02 80 / .16); text-align: left; transform: rotate(var(--sticker-turn)); }
 .sticker:hover { transform: rotate(0deg) translateY(-2px); }
 .sticker strong { font-size: 16px; line-height: 1.28; overflow-wrap: anywhere; }
-.sticker.is-done strong { text-decoration: line-through; text-decoration-thickness: 2px; }
 .sticker-meta { display: flex; align-items: center; gap: 5px; color: var(--text); font-size: 12px; font-weight: 800; }
 .sticker-meta svg:last-child:not(:first-child) { margin-left: auto; }
 .sticker-notes { display: -webkit-box; overflow: hidden; color: var(--text); font-size: 13px; line-height: 1.35; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
@@ -228,7 +227,6 @@ input[type='checkbox'] { width: 22px; min-height: 22px; accent-color: var(--bran
 .range-sticker { min-width: 0; margin-inline: 3px; border: 0; border-left: 3px solid var(--brand); padding: 6px 10px; text-align: left; color: var(--text); overflow-wrap: anywhere; box-shadow: 1px 2px 0 rgb(0 0 0 / 10%); }
 .range-sticker strong { font-size: 15px; }
 .range-sticker span { font-size: 12px; display: block; }
-.range-sticker.is-done strong { text-decoration: line-through; }
 .range-sticker:hover { outline: 1px solid var(--brand); }
 @media (max-width: 1100px) {
   .week-column.date-cell { display: none; }
@@ -245,4 +243,28 @@ input[type='checkbox'] { width: 22px; min-height: 22px; accent-color: var(--bran
   .range-sticker strong { font-size: 12px; }
   .range-sticker span { font-size: 11px; }
   .range-day { font-size: 10px; }
+}
+
+.board-tools, .board-buttons, .manage-row, .repeat-days, .entry-form .inline-check { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.board-tools { justify-content: space-between; margin-bottom: 12px; }
+.board-tools .calendar-filters { margin: 0; min-width: 0; }
+.board-buttons { gap: 18px; }
+.manage-row { padding-block: 10px; border-bottom: 1px solid var(--line); gap: 6px 12px; overflow-wrap: anywhere; }
+.manage-row > :first-child { flex: 1 1 180px; min-width: 0; }
+.manage-row select { width: auto; }
+.manage-row small { display: block; color: var(--muted); }
+.repeat-days button { min-width: 40px; min-height: 44px; border: 1px solid var(--brand); background: transparent; color: var(--brand); }
+.repeat-days button[aria-pressed=true] { background: var(--brand); color: var(--surface); }
+.reminder-box { display: grid; gap: 10px; padding: 10px 14px; background: var(--surface); }
+.entry-form .inline-check { min-height: 40px; font-size: 15px; }
+.reminder-box small { color: var(--muted); }
+.form-grid > *, .settings-layout > *, .entry-form > * { min-width: 0; }
+.range-sticker, .entries-cell .sticker { cursor: grab; user-select: none; }
+.drag-grip { display: none; touch-action: none; }
+.moving { pointer-events: none; opacity: .48; }
+.drop-date { outline: 3px dashed var(--brand); outline-offset: -4px; background: #d8edc2 !important; }
+@media (any-pointer: coarse) {
+  .drag-grip { display: block; width: 30px; height: 32px; padding: 4px; color: var(--muted); }
+  .week-column .drag-grip { position: absolute; top: 4px; right: 4px; }
+  .range-sticker .drag-grip { float: right; }
 }

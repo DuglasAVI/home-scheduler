@@ -10,15 +10,15 @@ import (
 
 func TestFormatPublication(t *testing.T) {
 	entries := []calendar.Entry{
-		{Title: "Купить молоко", EntryDate: "2026-12-14", StartTime: "18:00", Status: "open"},
-		{Title: "Позвонить бабушке", EntryDate: "2026-12-15", Status: "done"},
+		{Title: "Купить молоко", EntryDate: "2026-12-14", StartTime: "18:00"},
+		{Title: "Позвонить бабушке", EntryDate: "2026-12-15"},
 	}
 	daily, err := FormatPublication(entries[:1], "daily", "2026-12-14", "https://192.0.2.1")
 	if err != nil || !strings.Contains(daily, "18:00 — Купить молоко") || !strings.Contains(daily, "понедельник") {
 		t.Fatalf("unexpected daily message:\n%s\nerror: %v", daily, err)
 	}
 	weekly, err := FormatPublication(entries, "weekly", "2026-12-14", "")
-	if err != nil || !strings.Contains(weekly, "14 декабря — 20 декабря") || !strings.Contains(weekly, "[выполнено]") {
+	if err != nil || !strings.Contains(weekly, "14 декабря — 20 декабря") || strings.Contains(weekly, "[выполнено]") {
 		t.Fatalf("unexpected weekly message:\n%s\nerror: %v", weekly, err)
 	}
 }

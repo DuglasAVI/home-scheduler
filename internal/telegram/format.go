@@ -56,9 +56,6 @@ func FormatPublication(entries []calendar.Entry, kind, localDate, publicURL stri
 			end, _ := time.Parse("2006-01-02", entry.EndDate)
 			fmt.Fprintf(&b, " (%s — %s)", humanDate(start), humanDate(end))
 		}
-		if entry.Status == "done" {
-			b.WriteString(" [выполнено]")
-		}
 		b.WriteString("\n")
 	}
 	if publicURL != "" {

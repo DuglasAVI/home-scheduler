@@ -19,6 +19,7 @@ type Member struct {
 }
 
 type MemberCalendar struct {
+	State   string `json:"state"`
 	Color   string `json:"color"`
 	ID      int64  `json:"id"`
 	Name    string `json:"name"`
@@ -27,24 +28,30 @@ type MemberCalendar struct {
 }
 
 type Entry struct {
-	ID         int64  `json:"id"`
-	FamilyID   int64  `json:"familyId"`
-	Title      string `json:"title"`
-	Notes      string `json:"notes"`
-	CalendarID int64  `json:"calendarId"`
-	EndDate    string `json:"endDate"`
-	EntryDate  string `json:"entryDate"`
-	StartTime  string `json:"startTime"`
-	Kind       string `json:"kind"`
-	Status     string `json:"status"`
-	Color      string `json:"color"`
-	Version    int    `json:"version"`
-	CreatedBy  string `json:"createdBy"`
-	UpdatedBy  string `json:"updatedBy"`
-	UpdatedAt  string `json:"updatedAt"`
+	Schedule
+	SeriesStart string   `json:"seriesStart,omitempty"`
+	SeriesEnd   string   `json:"seriesEnd,omitempty"`
+	Excluded    []string `json:"-"`
+	ID          int64    `json:"id"`
+	FamilyID    int64    `json:"familyId"`
+	Title       string   `json:"title"`
+	Notes       string   `json:"notes"`
+	CalendarID  int64    `json:"calendarId"`
+	EndDate     string   `json:"endDate"`
+	EntryDate   string   `json:"entryDate"`
+	StartTime   string   `json:"startTime"`
+	Kind        string   `json:"kind"`
+
+	Color     string `json:"color"`
+	Version   int    `json:"version"`
+	CreatedBy string `json:"createdBy"`
+	UpdatedBy string `json:"updatedBy"`
+	UpdatedAt string `json:"updatedAt"`
 }
 
 type EntryInput struct {
+	Schedule
+	Occurrence string `json:"occurrence,omitempty"`
 	Title      string `json:"title"`
 	Notes      string `json:"notes"`
 	CalendarID int64  `json:"calendarId"`
@@ -52,9 +59,9 @@ type EntryInput struct {
 	EntryDate  string `json:"entryDate"`
 	StartTime  string `json:"startTime"`
 	Kind       string `json:"kind"`
-	Status     string `json:"status"`
-	Color      string `json:"color"`
-	Version    int    `json:"version"`
+
+	Color   string `json:"color"`
+	Version int    `json:"version"`
 }
 
 type Revision struct {

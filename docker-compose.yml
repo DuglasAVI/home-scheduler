@@ -88,11 +88,31 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    command: >
-      sh -c 'while true; do export PGPASSWORD=$$(cat /run/secrets/postgres_password);
-      pg_dump -h db -U scheduler -d home_scheduler -Fc -f "/backups/home_scheduler_$$(date +%Y%m%d_%H%M%S).dump" &&
-      find /backups -name "home_scheduler_*.dump" -mtime +14 -delete;
-      sleep 86400; done'
+    command:
+      - sh
+      - -ec
+      - |
+        umask 077
+        export PGPASSWORD="$$(cat /run/secrets/postgres_password)"
+        while true; do
+          file="/backups/home_scheduler_$$(date +%Y%m%d_%H%M%S).dump"
+          if pg_dump -h db -U scheduler -d home_scheduler -Fc -f "$$file.partial" &&
+             pg_restore --exit-on-error --file=/dev/null "$$file.partial" &&
+             mv "$$file.partial" "$$file"; then
+            echo "Verified archive $$file"
+            find /backups -name "home_scheduler_*.dump" -mtime +14 -delete
+            sleep 86400
+          else
+            echo "Backup failed, retrying in 5 minutes" >&2
+            rm -f "$$file.partial"
+            sleep 300
+          fi
+        done
+    healthcheck:
+      test: ["CMD-SHELL", "find /backups -name 'home_scheduler_*.dump' -mmin -1500 | grep -q ."]
+      interval: 5m
+      timeout: 10s
+      retries: 2
     mem_limit: 128m
     logging: *default-logging
 

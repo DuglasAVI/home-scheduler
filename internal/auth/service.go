@@ -30,6 +30,7 @@ type User struct {
 }
 
 type Store interface {
+	ChangePassword(context.Context, int64, string, string, []byte) error
 	CreateUser(ctx context.Context, username, normalized, hash string) (User, error)
 	UserByUsername(ctx context.Context, normalized string) (User, string, error)
 	CreateSession(ctx context.Context, userID int64, tokenHash []byte, expiresAt time.Time) error
@@ -130,4 +131,22 @@ func NewToken() (string, error) {
 func TokenHash(token string) []byte {
 	sum := sha256.Sum256([]byte(token))
 	return sum[:]
+}
+
+func (s *Service) ChangePassword(ctx context.Context, u User, current, next, token string) error {
+	if err := ValidatePassword(next); err != nil {
+		return err
+	}
+	_, oldHash, err := s.store.UserByUsername(ctx, strings.ToLower(u.Username))
+	if err != nil {
+		return err
+	}
+	if !VerifyPassword(oldHash, current) {
+		return ErrInvalidCredentials
+	}
+	newHash, err := HashPassword(next)
+	if err != nil {
+		return err
+	}
+	return s.store.ChangePassword(ctx, u.ID, oldHash, newHash, TokenHash(token))
 }

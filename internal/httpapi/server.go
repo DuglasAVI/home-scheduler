@@ -19,6 +19,7 @@ import (
 const sessionCookie = "hs_session"
 
 type Server struct {
+	attempts loginLimiter
 	auth     *auth.Service
 	calendar *calendar.Service
 	store    *store.Postgres
@@ -39,9 +40,12 @@ func New(authService *auth.Service, calendarService *calendar.Service, database 
 }
 
 func (s *Server) routes() {
-	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	})
+	s.mux.HandleFunc("GET /healthz", s.health)
+	s.mux.Handle("POST /api/password", s.require(s.changePassword))
+	s.mux.Handle("GET /api/families/{familyID}/members", s.require(s.members))
+	s.mux.Handle("PATCH /api/families/{familyID}/members/{memberID}", s.require(s.changeMember))
+	s.mux.Handle("GET /api/families/{familyID}/search", s.require(s.search))
+	s.mux.Handle("POST /api/families/{familyID}/entries/{entryID}/restore", s.require(s.restore))
 	s.mux.HandleFunc("POST /api/register", s.register)
 	s.mux.HandleFunc("POST /api/login", s.login)
 	s.mux.Handle("POST /api/logout", s.require(s.logout))

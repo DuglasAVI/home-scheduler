@@ -30,11 +30,16 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &request) {
 		return
 	}
+	if !s.attempts.allow(request.Username) {
+		tooMany(w)
+		return
+	}
 	user, token, err := s.auth.Login(r.Context(), request.Username, request.Password)
 	if err != nil {
 		s.serviceError(w, err)
 		return
 	}
+	s.attempts.clear(request.Username)
 	s.setSession(w, r, token)
 	writeJSON(w, http.StatusOK, map[string]any{"user": user})
 }

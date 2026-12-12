@@ -15,43 +15,56 @@ const schema = z.object({
   endDate: z.string(),
   calendarId: z.number(),
   startTime: z.string(),
-  kind: z.enum(['task', 'event', 'reminder']),
-  status: z.enum(['open', 'done']),
 });
 type Fields = z.infer<typeof schema>;
 
 type Props = {
   familyId: number;
+  timezone: string;
   calendars: MemberCalendar[];
   defaultCalendarId: number;
   entry?: Entry;
   initialDate: Date;
   onClose: () => void;
   onSave: (input: EntryInput) => Promise<void>;
-  onDelete?: () => Promise<void>;
+  onDelete?: (occurrence?: string) => Promise<void>;
 };
 
-export function EntryDialog({ familyId, calendars, defaultCalendarId, entry, initialDate, onClose, onSave, onDelete }: Props) {
+export function EntryDialog({ familyId, timezone, calendars, defaultCalendarId, entry, initialDate, onClose, onSave, onDelete }: Props) {
   const [error, setError] = useState('');
   const [history, setHistory] = useState<Revision[] | null>(null);
-  const { register, handleSubmit, watch, formState } = useForm<Fields>({
+  const { register, handleSubmit, watch, setValue, formState } = useForm<Fields>({
     resolver: zodResolver(schema),
     defaultValues: entry ? {
       calendarId: entry.calendarId, endDate: entry.endDate === entry.entryDate ? '' : entry.endDate,
       title: entry.title, notes: entry.notes, entryDate: entry.entryDate, startTime: entry.startTime,
-      kind: entry.kind, status: entry.status,
     } : {
       calendarId: defaultCalendarId, endDate: '',
-      title: '', notes: '', entryDate: isoDate(initialDate), startTime: '', kind: 'task', status: 'open',
+      title: '', notes: '', entryDate: isoDate(initialDate), startTime: '',
     },
   });
+  const [single, setSingle] = useState(Boolean(entry?.seriesStart));
+  const [repeat, setRepeat] = useState(entry?.repeat || 'none');
+  const [until, setUntil] = useState(entry?.until || '');
+  const [days, setDays] = useState<number[]>(entry?.weekdays || []);
+  const [minutes, setMinutes] = useState<number | null>(entry?.remindMinutes ?? null);
+  const preset = [0, 5, 15, 30, 60, 120, 1440, 10080];
+  const [custom, setCustom] = useState(minutes !== null && !preset.includes(minutes));
   const calendarId = watch('calendarId');
   const selectedColor = calendars.find(c => c.id === calendarId)?.color;
 
   const submit = handleSubmit(async (fields) => {
     setError('');
     try {
-      await onSave({ ...fields, endDate: fields.endDate || fields.entryDate, version: entry?.version ?? 1 });
+      if (!single && repeat === 'weekly' && !days.length) {
+        setError('Выберите дни недели');
+        return;
+      }
+      await onSave({ ...fields, remindMinutes: minutes,
+        occurrence: single ? entry?.entryDate : undefined,
+        repeat: single ? 'none' : repeat,
+        weekdays: !single && repeat === 'weekly' ? days : undefined,
+        until: !single && repeat !== 'none' ? until : '', endDate: fields.endDate || fields.entryDate, version: entry?.version ?? 1 });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Не удалось сохранить');
     }
@@ -70,6 +83,14 @@ export function EntryDialog({ familyId, calendars, defaultCalendarId, entry, ini
           <span>Автор · <strong>{entry.createdBy}</strong></span>
           {entry.version > 1 && <span>Последнее изменение · <strong>{entry.updatedBy}</strong></span>}
         </div>}
+        {entry?.seriesStart && <label>Изменить или удалить<select value={single ? 'one' : 'all'} onChange={event => {
+          const one = event.target.value === 'one';
+          setSingle(one);
+          const start = one ? entry.entryDate : entry.seriesStart!;
+          const end = one ? entry.endDate : entry.seriesEnd!;
+          setValue('entryDate', start);
+          setValue('endDate', end === start ? '' : end);
+        }}><option value="one">Только этот повтор</option><option value="all">Всю серию</option></select></label>}
         <label>Название<input autoFocus maxLength={160} {...register('title')} placeholder="Например, купить продукты" /></label>
         {formState.errors.title && <span className="field-error">{formState.errors.title.message}</span>}
         <div className="form-grid">
@@ -80,15 +101,36 @@ export function EntryDialog({ familyId, calendars, defaultCalendarId, entry, ini
             {entry && !calendars.some(c => c.id === entry.calendarId) && <option value={entry.calendarId}>Календарь участника</option>}
           </select></label>
           <label>Время<input type="time" {...register('startTime')} /></label>
-          <label>Тип<select {...register('kind')}><option value="task">Дело</option><option value="event">Событие</option><option value="reminder">Напоминание</option></select></label>
-          <label>Статус<select {...register('status')}><option value="open">В работе</option><option value="done">Выполнено</option></select></label>
+          {!single && <label>Повторять<select value={repeat} onChange={event => setRepeat(event.target.value)}>
+            <option value="none">Не повторять</option><option value="daily">Каждый день</option>
+            <option value="weekdays">По будням</option><option value="weekly">По дням недели</option>
+            <option value="monthly">Каждый месяц</option><option value="yearly">Каждый год</option>
+          </select></label>}
+          {!single && repeat !== 'none' && <label>Последний повтор до<input type="date" min={watch('entryDate')} value={until} onChange={event => setUntil(event.target.value)} /></label>}
+        </div>
+        {!single && repeat === 'weekly' && <div className="repeat-days">{['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map((day,i) =>
+          <button type="button" key={day} aria-pressed={days.includes(i+1)} onClick={() => setDays(days.includes(i+1) ? days.filter(d => d !== i+1) : [...days,i+1])}>{day}</button>)}</div>}
+        <div className="reminder-box">
+          <label className="inline-check"><input type="checkbox" checked={minutes !== null} onChange={event => { setCustom(false); setMinutes(event.target.checked ? 15 : null); }} />Напомнить в Telegram</label>
+          {minutes !== null && <>
+            <label>Когда напомнить<select value={custom ? 'custom' : minutes} onChange={event => {
+              const other = event.target.value === 'custom';
+              setCustom(other);
+              if (!other) setMinutes(Number(event.target.value));
+            }}>
+              {preset.map((n,i) => <option key={n} value={n}>{['В момент начала','За 5 минут','За 15 минут','За 30 минут','За час','За 2 часа','За день','За неделю'][i]}</option>)}
+              <option value="custom">Свой интервал</option>
+            </select></label>
+            {custom && <label>За сколько минут (0–10080)<input type="number" min={0} max={10080} required value={Number.isNaN(minutes) ? '' : minutes} onChange={event => setMinutes(event.target.valueAsNumber)} /></label>}
+            <small>Отсчёт от {watch('startTime') || '09:00'} в первый день ({timezone}). Получатели — подключённые чаты семьи. Для личных календарей включите их в настройках чата.</small>
+          </>}
         </div>
         <label>Заметка<textarea rows={3} maxLength={5000} {...register('notes')} /></label>
         {error && <div className="form-error" role="alert">{error}</div>}
         <div className="dialog-actions">
           {entry && onDelete && <button type="button" className="danger-button" onClick={async () => {
-            if (!window.confirm('Удалить этот стикер? История изменений сохранится.')) return;
-            try { await onDelete(); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось удалить'); }
+            if (!window.confirm(single ? 'Убрать этот повтор в корзину?' : entry.repeat && entry.repeat !== 'none' ? 'Переместить всю серию в корзину?' : 'Переместить в корзину?')) return;
+            try { await onDelete(single ? entry.entryDate : undefined); } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось удалить'); }
           }}>Удалить</button>}
           <span className="action-spacer" />
           <button type="button" className="secondary-button" onClick={onClose}>Отмена</button>
@@ -99,7 +141,7 @@ export function EntryDialog({ familyId, calendars, defaultCalendarId, entry, ini
         <button className="text-button" onClick={loadHistory}>{history ? 'Обновить историю' : 'Показать историю изменений'}</button>
         {history && <div className="history-list">
           {history.map((revision) => <div key={revision.id}>
-            <strong>{revision.actor}</strong> — {revision.action === 'create' ? 'создал(а)' : revision.action === 'delete' ? 'удалил(а)' : 'изменил(а)'}
+            <strong>{revision.actor}</strong> — {revision.action === 'create' ? 'создал(а)' : revision.action === 'restore' ? 'восстановил(а)' : revision.action === 'delete' ? 'удалил(а)' : 'изменил(а)'}
             <time>{new Date(revision.createdAt).toLocaleString('ru-RU')}</time>
           </div>)}
         </div>}

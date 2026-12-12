@@ -6,7 +6,7 @@ import { api, jsonOptions } from '../lib/api';
 import type { MemberCalendar } from '../lib/types';
 import { Dialog } from './Dialog';
 
-const shared = { id: 0, name: 'Семейный', owner: '', ownerId: 0 };
+const shared = { state: "active", id: 0, name: 'Семейный', owner: '', ownerId: 0 };
 export function calendarLabel(c: MemberCalendar) {
   return c.id ? c.owner + ' · ' + c.name : c.name;
 }
@@ -48,7 +48,8 @@ export function useCalendars(userId?: number, familyId?: number, familyColor = '
       client.invalidateQueries({ queryKey: ['entries', userId, familyId] }),
     ]);
   }
-  return { userId, recolor, calendars: [{ ...shared, color: familyColor }, ...(query.data?.calendars ?? [])], hidden, toggle, create, error: query.isError };
+  const allCalendars = [{ ...shared, color: familyColor }, ...(query.data?.calendars ?? [])];
+  return { userId, recolor, allCalendars, calendars: allCalendars.filter(c => c.state === 'active'), hidden, toggle, create, error: query.isError };
 }
 
 export function CalendarFilters({ userId, recolor, calendars, hidden, toggle, create, error }: ReturnType<typeof useCalendars>) {

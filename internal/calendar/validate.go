@@ -37,10 +37,10 @@ func ValidateEntry(in *EntryInput) error {
 		}
 	}
 	if in.Kind == "" {
-		in.Kind = "task"
+		in.Kind = "event"
 	}
-	if in.Status == "" {
-		in.Status = "open"
+	if !in.Schedule.valid(in.EntryDate, in.EndDate) {
+		return ErrValidation
 	}
 	if in.Color == "" {
 		in.Color = "#fffcc4"
@@ -48,9 +48,7 @@ func ValidateEntry(in *EntryInput) error {
 	if in.Kind != "task" && in.Kind != "event" && in.Kind != "reminder" {
 		return ErrValidation
 	}
-	if in.Status != "open" && in.Status != "done" {
-		return ErrValidation
-	}
+
 	if !colorPattern.MatchString(in.Color) {
 		return ErrValidation
 	}

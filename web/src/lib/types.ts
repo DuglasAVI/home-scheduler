@@ -1,6 +1,6 @@
 export type User = { id: number; username: string };
 export type Family = { color: string; id: number; name: string; timezone: string; background: string; role: string };
-export type MemberCalendar = { color: string; id: number; ownerId: number; owner: string; name: string };
+export type MemberCalendar = { state: string; color: string; id: number; ownerId: number; owner: string; name: string };
 export type Entry = {
   id: number;
   familyId: number;
@@ -10,15 +10,19 @@ export type Entry = {
   endDate: string;
   calendarId: number;
   startTime: string;
-  kind: 'task' | 'event' | 'reminder';
-  status: 'open' | 'done';
+  repeat: string;
+  until?: string;
+  weekdays?: number[];
+  remindMinutes: number | null;
+  seriesStart?: string;
+  seriesEnd?: string;
   color: string;
   version: number;
   createdBy: string;
   updatedBy: string;
   updatedAt: string;
 };
-export type EntryInput = Omit<Entry, 'color' | 'id' | 'familyId' | 'createdBy' | 'updatedBy' | 'updatedAt'>;
+export type EntryInput = Omit<Entry, 'seriesStart' | 'seriesEnd' | 'color' | 'id' | 'familyId' | 'createdBy' | 'updatedBy' | 'updatedAt'> & { occurrence?: string };
 export type Revision = { id: number; action: string; actor: string; createdAt: string };
 export type TelegramSettings = {
   id: number;

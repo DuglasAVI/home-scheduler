@@ -8,6 +8,8 @@ import (
 	"encoding/base32"
 	"encoding/json"
 	"errors"
+	"github.com/lib/pq"
+	"sort"
 	"strings"
 	"time"
 
@@ -17,7 +19,7 @@ import (
 func (p *Postgres) FamiliesByUser(ctx context.Context, userID int64) ([]calendar.Family, error) {
 	rows, err := p.db.QueryContext(ctx,
 		`SELECT f.id, f.name, f.timezone, f.background, f.calendar_color, m.role FROM families f
-		 JOIN family_members m ON m.family_id = f.id WHERE m.user_id = $1 ORDER BY f.id`, userID)
+		 JOIN family_members m ON m.family_id = f.id AND NOT m.removed WHERE m.user_id = $1 ORDER BY f.id`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +39,7 @@ func (p *Postgres) FamilyForUser(ctx context.Context, familyID, userID int64) (c
 	var f calendar.Family
 	err := p.db.QueryRowContext(ctx,
 		`SELECT f.id, f.name, f.timezone, f.background, f.calendar_color, m.role FROM families f
-		 JOIN family_members m ON m.family_id = f.id WHERE f.id = $1 AND m.user_id = $2`, familyID, userID).
+		 JOIN family_members m ON m.family_id = f.id AND NOT m.removed WHERE f.id = $1 AND m.user_id = $2`, familyID, userID).
 		Scan(&f.ID, &f.Name, &f.Timezone, &f.Background, &f.Color, &f.Role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return calendar.Family{}, calendar.ErrNotFound
@@ -121,7 +123,7 @@ func (p *Postgres) JoinFamily(ctx context.Context, userID int64, code string) (c
 		return calendar.Family{}, err
 	}
 	if _, err = tx.ExecContext(ctx,
-		`INSERT INTO family_members (family_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, familyID, userID); err != nil {
+		`INSERT INTO family_members (family_id, user_id) VALUES ($1, $2) ON CONFLICT (family_id,user_id) DO UPDATE SET removed=false, role='member' WHERE family_members.removed`, familyID, userID); err != nil {
 		return calendar.Family{}, err
 	}
 	if _, err = tx.ExecContext(ctx,
@@ -150,10 +152,14 @@ func scanEntry(row scanner) (calendar.Entry, error) {
 	var e calendar.Entry
 	var date, end time.Time
 	var start sql.NullTime
+	var schedule []byte
 	var updated time.Time
-	err := row.Scan(&e.ID, &e.FamilyID, &e.Title, &e.Notes, &date, &start, &e.Kind, &e.Status,
+	err := row.Scan(&e.ID, &e.FamilyID, &e.Title, &e.Notes, &date, &start, &e.Kind, &schedule, pq.Array(&e.Excluded),
 		&e.Color, &e.Version, &e.CreatedBy, &e.UpdatedBy, &updated, &end, &e.CalendarID)
 	if err != nil {
+		return e, err
+	}
+	if err := json.Unmarshal(schedule, &e.Schedule); err != nil {
 		return e, err
 	}
 	e.EndDate = end.Format("2006-01-02")
@@ -166,14 +172,14 @@ func scanEntry(row scanner) (calendar.Entry, error) {
 }
 
 const entrySelect = `SELECT e.id, e.family_id, e.title, e.notes, e.entry_date, e.start_time,
- e.kind, e.status, COALESCE(mc.color, f.calendar_color), e.version, creator.username, updater.username, e.updated_at, e.end_date, COALESCE(e.calendar_id,0)
+ e.kind, e.schedule,e.excluded, COALESCE(mc.color, f.calendar_color), e.version, creator.username, updater.username, e.updated_at, e.end_date, COALESCE(e.calendar_id,0)
  FROM entries e JOIN families f ON f.id = e.family_id
  LEFT JOIN member_calendars mc ON mc.id = e.calendar_id AND mc.family_id = e.family_id
  JOIN users creator ON creator.id = e.created_by JOIN users updater ON updater.id = e.updated_by`
 
 func (p *Postgres) ListEntries(ctx context.Context, familyID int64, from, to string) ([]calendar.Entry, error) {
 	rows, err := p.db.QueryContext(ctx, entrySelect+
-		` WHERE e.family_id = $1 AND e.deleted_at IS NULL AND e.end_date >= $2 AND e.entry_date <= $3
+		` WHERE e.family_id = $1 AND e.deleted_at IS NULL AND (e.end_date >= $2 OR COALESCE(e.schedule->>'repeat','') NOT IN ('','none')) AND e.entry_date <= $3 AND COALESCE(mc.state,'active')='active'
 		 ORDER BY e.entry_date, e.start_time NULLS FIRST, e.id`, familyID, from, to)
 	if err != nil {
 		return nil, err
@@ -185,13 +191,20 @@ func (p *Postgres) ListEntries(ctx context.Context, familyID int64, from, to str
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, e)
+		entries = append(entries, e.Occurrences(from, to)...)
 	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.EntryDate != b.EntryDate {
+			return a.EntryDate < b.EntryDate
+		}
+		return a.StartTime < b.StartTime
+	})
 	return entries, rows.Err()
 }
 
 func getEntry(ctx context.Context, tx *sql.Tx, id int64, forUpdate bool) (calendar.Entry, error) {
-	query := entrySelect + ` WHERE e.id = $1`
+	query := entrySelect + ` WHERE e.id = $1 AND e.deleted_at IS NULL AND COALESCE(mc.state,'active')='active'`
 	if forUpdate {
 		query += ` FOR UPDATE OF e`
 	}
@@ -218,9 +231,9 @@ func (p *Postgres) CreateEntry(ctx context.Context, familyID, userID int64, in c
 	}
 	var id int64
 	err = tx.QueryRowContext(ctx,
-		`INSERT INTO entries (family_id, title, notes, entry_date, start_time, kind, status, created_by, updated_by, end_date, calendar_id)
+		`INSERT INTO entries (family_id, title, notes, entry_date, start_time, kind, schedule, created_by, updated_by, end_date, calendar_id)
 		 VALUES ($1,$2,$3,$4,NULLIF($5,'')::time,$6,$7,$8,$8,$9,NULLIF($10::bigint,0)) RETURNING id`,
-		familyID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Status, userID, in.EndDate, in.CalendarID).Scan(&id)
+		familyID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Schedule.JSON(), userID, in.EndDate, in.CalendarID).Scan(&id)
 	if err != nil {
 		return calendar.Entry{}, err
 	}
@@ -255,10 +268,21 @@ func (p *Postgres) UpdateEntry(ctx context.Context, familyID, entryID, userID in
 	if old.Version != in.Version {
 		return calendar.Entry{}, calendar.ErrConflict
 	}
+	if in.Occurrence != "" {
+		if in.Repeat != "" && in.Repeat != "none" {
+			return calendar.Entry{}, calendar.ErrValidation
+		}
+		split, err := detachOccurrence(ctx, tx, old, in.Occurrence, userID)
+		if err != nil {
+			return calendar.Entry{}, err
+		}
+		entryID = split.ID
+		old = split
+	}
 	_, err = tx.ExecContext(ctx,
 		`UPDATE entries SET title=$2, notes=$3, entry_date=$4, start_time=NULLIF($5,'')::time, kind=$6,
-		 status=$7, version=version+1, updated_by=$8, end_date=$9, calendar_id=NULLIF($10::bigint,0), updated_at=now() WHERE id=$1`,
-		entryID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Status, userID, in.EndDate, in.CalendarID)
+		 schedule=$7, version=version+1, updated_by=$8, end_date=$9, calendar_id=NULLIF($10::bigint,0), updated_at=now() WHERE id=$1`,
+		entryID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Schedule.JSON(), userID, in.EndDate, in.CalendarID)
 	if err != nil {
 		return calendar.Entry{}, err
 	}
@@ -274,7 +298,7 @@ func (p *Postgres) UpdateEntry(ctx context.Context, familyID, entryID, userID in
 	return updated, tx.Commit()
 }
 
-func (p *Postgres) DeleteEntry(ctx context.Context, familyID, entryID, userID int64, version int) error {
+func (p *Postgres) DeleteEntry(ctx context.Context, familyID, entryID, userID int64, version int, occurrence string) error {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -289,6 +313,13 @@ func (p *Postgres) DeleteEntry(ctx context.Context, familyID, entryID, userID in
 	}
 	if old.Version != version {
 		return calendar.ErrConflict
+	}
+	if occurrence != "" {
+		old, err = detachOccurrence(ctx, tx, old, occurrence, userID)
+		if err != nil {
+			return err
+		}
+		entryID = old.ID
 	}
 	if _, err = tx.ExecContext(ctx,
 		`UPDATE entries SET deleted_at=now(), updated_at=now(), updated_by=$2, version=version+1 WHERE id=$1`, entryID, userID); err != nil {
@@ -331,7 +362,7 @@ func checkCalendar(ctx context.Context, tx *sql.Tx, familyID, id int64) error {
 		return nil
 	}
 	var exists bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM member_calendars WHERE family_id=$1 AND id=$2)", familyID, id).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM member_calendars WHERE family_id=$1 AND id=$2 AND state='active')", familyID, id).Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {
@@ -341,7 +372,7 @@ func checkCalendar(ctx context.Context, tx *sql.Tx, familyID, id int64) error {
 }
 
 func (p *Postgres) MemberCalendars(ctx context.Context, familyID int64) ([]calendar.MemberCalendar, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT c.id, c.name, c.owner_id, u.username, c.color
+	rows, err := p.db.QueryContext(ctx, `SELECT c.id, c.name, c.owner_id, u.username, c.color,c.state
  FROM member_calendars c JOIN users u ON u.id=c.owner_id
  WHERE c.family_id=$1 ORDER BY u.username, c.name, c.id`, familyID)
 	if err != nil {
@@ -351,7 +382,7 @@ func (p *Postgres) MemberCalendars(ctx context.Context, familyID int64) ([]calen
 	list := []calendar.MemberCalendar{}
 	for rows.Next() {
 		var c calendar.MemberCalendar
-		if err := rows.Scan(&c.ID, &c.Name, &c.OwnerID, &c.Owner, &c.Color); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.OwnerID, &c.Owner, &c.Color, &c.State); err != nil {
 			return nil, err
 		}
 		list = append(list, c)
@@ -361,6 +392,7 @@ func (p *Postgres) MemberCalendars(ctx context.Context, familyID int64) ([]calen
 
 func (p *Postgres) CreateMemberCalendar(ctx context.Context, familyID, userID int64, name, color string) (calendar.MemberCalendar, error) {
 	var c calendar.MemberCalendar
+	c.State = "active"
 	err := p.db.QueryRowContext(ctx, `INSERT INTO member_calendars(family_id,owner_id,name,color) VALUES($1,$2,$3,$4)
  RETURNING id,name,owner_id,(SELECT username FROM users WHERE id=$2),color`, familyID, userID, name, color).Scan(&c.ID, &c.Name, &c.OwnerID, &c.Owner, &c.Color)
 	if isUniqueViolation(err) {
@@ -372,7 +404,7 @@ func (p *Postgres) CreateMemberCalendar(ctx context.Context, familyID, userID in
 func (p *Postgres) UpdateMemberCalendarColor(ctx context.Context, familyID, userID, calendarID int64, color string) error {
 	var id int64
 	err := p.db.QueryRowContext(ctx, `UPDATE member_calendars SET color=$4
- WHERE family_id=$1 AND owner_id=$2 AND id=$3 RETURNING id`, familyID, userID, calendarID, color).Scan(&id)
+ WHERE family_id=$1 AND owner_id=$2 AND id=$3 AND EXISTS(SELECT 1 FROM family_members WHERE family_id=$1 AND user_id=$2 AND NOT removed) RETURNING id`, familyID, userID, calendarID, color).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return calendar.ErrNotFound
 	}

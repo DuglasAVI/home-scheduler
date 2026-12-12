@@ -95,7 +95,7 @@ func TestFamilyEntriesHistoryAndConflicts(t *testing.T) {
 	anya.call(http.MethodPost, "/api/families/"+id(family.ID)+"/invites", map[string]any{}, &invite, http.StatusCreated)
 	boris.call(http.MethodPost, "/api/families/join", map[string]string{"code": invite["code"]}, nil, http.StatusOK)
 
-	input := calendar.EntryInput{Title: "Купить молоко", EntryDate: "2026-12-14", StartTime: "18:00", Kind: "task", Status: "open", Color: "#fffcc4"}
+	input := calendar.EntryInput{Title: "Купить молоко", EntryDate: "2026-12-14", StartTime: "18:00", Kind: "task", Color: "#fffcc4"}
 	var created struct {
 		Entry calendar.Entry `json:"entry"`
 	}
@@ -104,7 +104,6 @@ func TestFamilyEntriesHistoryAndConflicts(t *testing.T) {
 		t.Fatalf("time after creation: %q", created.Entry.StartTime)
 	}
 	input.Title = "Купить молоко и хлеб"
-	input.Status = "done"
 	input.Version = created.Entry.Version
 	var updated struct {
 		Entry calendar.Entry `json:"entry"`
@@ -145,7 +144,7 @@ func TestTelegramScheduledPublication(t *testing.T) {
 	// Choose a future Monday so the database's real now() is never ahead of the test clock.
 	monday := time.Now().UTC().AddDate(0, 0, 7)
 	monday = monday.AddDate(0, 0, int(time.Monday)-int(monday.Weekday()))
-	entry := calendar.EntryInput{Title: "Дело из Телеграма", EntryDate: monday.Format("2006-01-02"), Kind: "task", Status: "open", Color: "#aadcff"}
+	entry := calendar.EntryInput{Title: "Дело из Телеграма", EntryDate: monday.Format("2006-01-02"), Kind: "task", Color: "#aadcff"}
 	user.call(http.MethodPost, "/api/families/"+id(family.ID)+"/entries", entry, nil, http.StatusCreated)
 	personal, err := database.CreateMemberCalendar(context.Background(), family.ID, account.ID, "Работа", "#aadcff")
 	if err != nil {
@@ -367,4 +366,114 @@ func TestTelegramBindingIsolation(t *testing.T) {
 			t.Fatal(chat, err)
 		}
 	}
+}
+
+func TestReminderSeriesAndMembership(t *testing.T) {
+	database, _ := testdb.New(t)
+	server := httptest.NewServer(New(auth.NewService(database), calendar.NewService(database), database, nil, false))
+	defer server.Close()
+	owner := newTestClient(t, server.URL)
+	account := registerUser(t, owner, "OwnerTest")
+	family := createFamily(t, owner, "Home")
+	root := "/api/families/" + id(family.ID)
+	other := newTestClient(t, server.URL)
+	member := registerUser(t, other, "GuestTest")
+	var invite map[string]string
+	owner.call("POST", root+"/invites", map[string]any{}, &invite, 201)
+	other.call("POST", "/api/families/join", map[string]string{"code": invite["code"]}, nil, 200)
+	other.call("PATCH", root+"/members/"+id(account.ID), map[string]string{"role": "remove"}, nil, 404)
+	owner.call("PATCH", root+"/members/"+id(member.ID), map[string]string{"role": "remove"}, nil, 200)
+	other.call("GET", root+"/members", nil, nil, 404)
+
+	m := 30
+	input := calendar.EntryInput{Title: "Visit", EntryDate: "2030-01-01", StartTime: "12:30", Schedule: calendar.Schedule{Repeat: "daily", Until: "2030-01-03", RemindMinutes: &m}}
+	var result struct{ Entry calendar.Entry }
+	owner.call("POST", root+"/entries", input, &result, 201)
+	path := root + "/entries/" + id(result.Entry.ID)
+	input.Version = result.Entry.Version
+	input.Occurrence = "2030-01-02"
+	input.EntryDate = "2030-01-04"
+	input.Repeat = "none"
+	input.Until = ""
+	input.RemindMinutes = nil
+	owner.call("PUT", path, input, &result, 200)
+	var list struct{ Entries []calendar.Entry }
+	owner.call("GET", root+"/entries?from=2030-01-01&to=2030-01-07", nil, &list, 200)
+	if len(list.Entries) != 3 || list.Entries[1].EntryDate != "2030-01-03" || list.Entries[2].RemindMinutes != nil {
+		t.Fatal(list)
+	}
+	path = root + "/entries/" + id(result.Entry.ID)
+	owner.call("DELETE", path+"?version="+id(int64(result.Entry.Version)), nil, nil, 200)
+	owner.call("GET", root+"/search?trash=1&q=visit", nil, &list, 200)
+	if len(list.Entries) != 1 {
+		t.Fatal(list)
+	}
+	owner.call("POST", path+"/restore", map[string]any{}, nil, 200)
+
+	ctx := context.Background()
+	code, err := database.CreateTelegramConnectCode(ctx, family.ID, account.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = database.ConnectTelegramChat(ctx, code, -100999, "Test"); err != nil {
+		t.Fatal(err)
+	}
+	chats, err := database.TelegramSettings(ctx, family.ID)
+	if err != nil || len(chats) != 1 {
+		t.Fatal(err)
+	}
+	c := chats[0]
+	c.DailyEnabled = false
+	c.WeeklyEnabled = false
+	c.IncludePersonal = false
+	if err = database.UpdateTelegramSettings(ctx, family.ID, c); err != nil {
+		t.Fatal(err)
+	}
+	personal, err := database.CreateMemberCalendar(ctx, family.ID, account.ID, "Personal", "#aadcff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.call("POST", root+"/entries", calendar.EntryInput{Title: "Private", CalendarID: personal.ID, EntryDate: "2030-01-01", Schedule: calendar.Schedule{RemindMinutes: new(int)}}, nil, 201)
+	sent := 0
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+
+		var msg struct {
+			Chat int64  `json:"chat_id"`
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			t.Error(err)
+		}
+		if msg.Chat == -100999 {
+			if !strings.Contains(msg.Text, "Visit") {
+				t.Errorf("unexpected reminder %q", msg.Text)
+			}
+			sent++
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"message_id": sent}})
+	}))
+	defer mock.Close()
+	worker := telegram.NewWorker(database, telegram.NewClient("test-token", mock.URL), "")
+	now := time.Date(2030, 1, 1, 6, 0, 0, 0, time.UTC)
+	worker.SetNow(func() time.Time { return now })
+	worker.RunOnce(ctx)
+	if sent != 0 {
+		t.Fatal("personal reminder leaked")
+	}
+	for day, want := range []int{1, 1, 2, 2} {
+		now = time.Date(2030, 1, day+1, 9, 0, 0, 0, time.UTC)
+		worker.RunOnce(ctx)
+		worker.RunOnce(ctx)
+		if sent != want {
+			t.Fatalf("day %d got %d messages, want %d", day+1, sent, want)
+		}
+	}
+	other.call("POST", "/api/login", map[string]string{"username": "OwnerTest", "password": "password123"}, nil, 200)
+	owner.call("POST", "/api/password", map[string]string{"current": "password123", "next": "replacement123"}, nil, 200)
+	other.call("GET", root+"/members", nil, nil, 401)
+	owner.call("GET", root+"/members", nil, nil, 200)
+	for i := 0; i < 6; i++ {
+		other.call("POST", "/api/login", map[string]string{"username": "OwnerTest", "password": "password123"}, nil, 401)
+	}
+	other.call("POST", "/api/login", map[string]string{"username": "OwnerTest", "password": "password123"}, nil, 429)
 }
