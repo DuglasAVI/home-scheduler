@@ -88,6 +88,20 @@ if (!(Get-SchedulerProcess $name)) {
     if ($proc.WaitForExit(1200)) { throw "$name exited, see $base\$name.log" }
 }
 if ($name -eq 'server') {
-    Invoke-RestMethod http://127.0.0.1:8080/healthz -TimeoutSec 5 | Out-Null
-    Write-Output 'http://127.0.0.1:8080'
+    # A cold start may include a schema migration and take several seconds.
+    $deadline = (Get-Date).AddSeconds(60)
+    do {
+        if (!(Get-SchedulerProcess server)) { throw "Server exited, see $base\server.log" }
+        try {
+            $health = Invoke-RestMethod http://127.0.0.1:8080/healthz -TimeoutSec 3
+            if ($health.ok) {
+                Write-Output 'http://127.0.0.1:8080'
+                return
+            }
+        } catch {
+            if ((Get-Date) -ge $deadline) { throw }
+        }
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $deadline)
+    throw "Server did not become ready, see $base\server.log"
 } else { Write-Output "Worker running. See $base\worker.log" }
