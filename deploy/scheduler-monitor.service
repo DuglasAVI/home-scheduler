@@ -1,0 +1,15 @@
+[Unit]
+Description=Scheduler local checks and private notifications
+After=docker.service network-online.target
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/default/scheduler-monitor
+WorkingDirectory=/opt/scheduler-monitor
+ExecStart=/usr/bin/python3 -B /opt/scheduler-monitor/monitor.py
+UMask=0077
+TimeoutStartSec=50
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=yes
+ReadWritePaths=/opt/scheduler-monitor

@@ -1,0 +1,31 @@
+#!/usr/bin/python3
+"""Bind a single private Telegram account from a root SSH session."""
+import json
+import os
+from pathlib import Path
+import urllib.request
+
+if os.geteuid() != 0:
+    raise SystemExit("Run as root.")
+owner = input("Private Telegram ID from /id: ").strip()
+if not (owner.isascii() and owner.isdecimal() and 0 < int(owner) < 2**53 and str(int(owner)) == owner):
+    raise SystemExit("Invalid Telegram ID.")
+path = Path("/opt/scheduler-monitor/public/owner")
+if path.exists() and path.read_text().strip() != owner:
+    raise SystemExit("Another owner already exists. Review the binding before changing it.")
+token = Path("/opt/home-scheduler/secrets/telegram_bot_token").read_text().strip()
+try:
+    req = urllib.request.Request("https://api.telegram.org/bot" + token + "/getChat",
+                                 data=("chat_id=" + owner).encode())
+    with urllib.request.urlopen(req, timeout=10) as response:
+        chat = json.load(response)["result"]
+except Exception:
+    raise SystemExit("Cannot verify this chat. Send /id to the bot in private first.")
+if chat["type"] != "private" or str(chat["id"]) != owner:
+    raise SystemExit("Private chat required.")
+os.umask(0o077)
+tmp = path.with_suffix(".tmp")
+tmp.write_text(owner + "\n")
+tmp.chmod(0o644)
+tmp.replace(path)
+print("Private owner configured. Send /service to the bot.")

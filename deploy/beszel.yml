@@ -1,0 +1,31 @@
+services:
+  hub:
+    image: henrygd/beszel:0.21.2
+    restart: unless-stopped
+    ports: ["127.0.0.1:8090:8090"]
+    volumes:
+      - ./beszel_data:/beszel_data
+      - ./beszel_socket:/beszel_socket
+    environment:
+      APP_URL: http://localhost:8090
+    logging: &logs
+      driver: json-file
+      options: {max-size: "5m", max-file: "2"}
+    healthcheck:
+      test: ["CMD", "/beszel", "health", "--url", "http://localhost:8090"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  agent:
+    image: henrygd/beszel-agent:0.21.2
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./beszel_socket:/beszel_socket
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /etc/os-release:/etc/os-release:ro
+    environment:
+      LISTEN: /beszel_socket/beszel.sock
+      KEY_FILE: /beszel_socket/key.pub
+      DOCKER_IMAGE_CHECK: "false"
+    logging: *logs

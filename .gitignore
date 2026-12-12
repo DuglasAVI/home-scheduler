@@ -14,3 +14,7 @@ secrets/*
 !secrets/*.example
 deploy/certs/
 deploy/acme/
+__pycache__/
+*.dpapi
+crypt.conf
+rclone.conf

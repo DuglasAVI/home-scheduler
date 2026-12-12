@@ -1,0 +1,8 @@
+[Unit]
+Description=Check Scheduler every minute
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=3s
+Persistent=true
+[Install]
+WantedBy=timers.target

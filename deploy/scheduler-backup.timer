@@ -1,0 +1,11 @@
+[Unit]
+Description=Home Scheduler scheduled backup
+
+[Timer]
+OnCalendar=*-*-* 00:00:00 Europe/Moscow
+Unit=scheduler-backup@backup.service
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

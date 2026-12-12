@@ -1,0 +1,20 @@
+[Unit]
+Description=Home Scheduler cloud backup job %i
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/home-scheduler/deploy
+ExecStart=/usr/bin/python3 -B /opt/home-scheduler/deploy/scheduler_backup.py %i
+ExecStartPost=/usr/bin/rm -f /var/lib/scheduler-backup/%i.failed
+ExecStopPost=/bin/sh -c 'if [ "$SERVICE_RESULT" != success ]; then touch /var/lib/scheduler-backup/%i.failed; fi'
+TimeoutStartSec=14min
+Restart=on-failure
+RestartSec=15min
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true

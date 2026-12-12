@@ -1,0 +1,6 @@
+services:
+  worker:
+    environment:
+      SCHEDULER_MONITOR_DIR: /run/scheduler-monitor
+    volumes:
+      - /opt/scheduler-monitor/public:/run/scheduler-monitor:ro

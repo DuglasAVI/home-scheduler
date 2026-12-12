@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -81,6 +82,8 @@ func (w *Worker) handleUpdate(ctx context.Context, u Update) {
 
 func (w *Worker) command(ctx context.Context, m *Message, cmd string, args []string) (string, error) {
 	switch cmd {
+	case "/id", "/service":
+		return privateCommand(m, cmd, os.Getenv("SCHEDULER_MONITOR_DIR"), w.now()), nil
 	case "/start":
 		text := "Семейный календарь 📅\nДобавьте меня в семейную группу. На сайте откройте Настройки → Telegram → Создать код подключения. Администратор группы отправляет /connect@" + w.username + " КОД в этот чат.\n\n/status — проверить подключение\n/help — все команды"
 		if w.publicURL != "" {
