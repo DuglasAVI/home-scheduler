@@ -147,7 +147,7 @@ func TestTelegramScheduledPublication(t *testing.T) {
 	monday = monday.AddDate(0, 0, int(time.Monday)-int(monday.Weekday()))
 	entry := calendar.EntryInput{Title: "Дело из Телеграма", EntryDate: monday.Format("2006-01-02"), Kind: "task", Status: "open", Color: "#aadcff"}
 	user.call(http.MethodPost, "/api/families/"+id(family.ID)+"/entries", entry, nil, http.StatusCreated)
-	personal, err := database.CreateMemberCalendar(context.Background(), family.ID, account.ID, "Работа")
+	personal, err := database.CreateMemberCalendar(context.Background(), family.ID, account.ID, "Работа", "#aadcff")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestSharedMemberCalendarsAndRanges(t *testing.T) {
 	base := "/api/families/" + id(family.ID)
 	var created struct{ Calendar calendar.MemberCalendar }
 	for _, name := range []string{"Работа", "Учёба"} {
-		a.call("POST", base+"/calendars", map[string]string{"name": name}, &created, 201)
+		a.call("POST", base+"/calendars", map[string]string{"name": name, "color": "#d8edc2"}, &created, 201)
 		if created.Calendar.OwnerID != owner.ID || created.Calendar.Owner != "Катя" {
 			t.Fatal(created)
 		}
@@ -284,6 +284,14 @@ func TestSharedMemberCalendarsAndRanges(t *testing.T) {
 	b.call("POST", "/api/families/"+id(other.ID)+"/entries", input, nil, 404)
 	var result struct{ Entry calendar.Entry }
 	b.call("POST", base+"/entries", input, &result, 201)
+	if family.Color != "#fffcc4" || result.Entry.Color != "#d8edc2" {
+		t.Fatalf("colors %q, %q", family.Color, result.Entry.Color)
+	}
+	colorPath := base + "/calendars/" + id(created.Calendar.ID)
+	b.call("PATCH", colorPath, map[string]string{"color": "#ffcedb"}, nil, 404)
+	a.call("PATCH", colorPath, map[string]string{"color": "invalid"}, nil, 400)
+	a.call("PATCH", colorPath, map[string]string{"color": "#ffcedb"}, nil, 200)
+	a.call("PATCH", base, map[string]string{"name": family.Name, "timezone": family.Timezone, "background": family.Background, "color": "#d9d1ef"}, nil, 200)
 	for _, day := range []string{"2026-12-30", "2027-01-01", "2027-01-03", "2027-01-04"} {
 		var got struct{ Entries []calendar.Entry }
 		a.call("GET", base+"/entries?from="+day+"&to="+day, nil, &got, 200)
@@ -293,7 +301,7 @@ func TestSharedMemberCalendarsAndRanges(t *testing.T) {
 			}
 			continue
 		}
-		if len(got.Entries) != 1 || got.Entries[0].CreatedBy != "Саша" || got.Entries[0].CalendarID != input.CalendarID || got.Entries[0].EndDate != input.EndDate {
+		if len(got.Entries) != 1 || got.Entries[0].Color != "#ffcedb" || got.Entries[0].Version != 1 || got.Entries[0].CreatedBy != "Саша" || got.Entries[0].CalendarID != input.CalendarID || got.Entries[0].EndDate != input.EndDate {
 			t.Fatal(got)
 		}
 	}
@@ -304,7 +312,7 @@ func TestSharedMemberCalendarsAndRanges(t *testing.T) {
 	input.EndDate = input.EntryDate
 	input.CalendarID = 0
 	a.call("PUT", path, input, &result, 200)
-	if result.Entry.CalendarID != 0 || result.Entry.CreatedBy != "Саша" || result.Entry.UpdatedBy != "Катя" || result.Entry.EndDate != input.EntryDate {
+	if result.Entry.Color != "#d9d1ef" || result.Entry.CalendarID != 0 || result.Entry.CreatedBy != "Саша" || result.Entry.UpdatedBy != "Катя" || result.Entry.EndDate != input.EntryDate {
 		t.Fatal(result)
 	}
 }

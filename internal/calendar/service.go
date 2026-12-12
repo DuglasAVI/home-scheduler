@@ -8,8 +8,9 @@ import (
 )
 
 type Store interface {
+	UpdateMemberCalendarColor(ctx context.Context, familyID, userID, calendarID int64, color string) error
 	MemberCalendars(ctx context.Context, familyID int64) ([]MemberCalendar, error)
-	CreateMemberCalendar(ctx context.Context, familyID, userID int64, name string) (MemberCalendar, error)
+	CreateMemberCalendar(ctx context.Context, familyID, userID int64, name, color string) (MemberCalendar, error)
 	FamiliesByUser(ctx context.Context, userID int64) ([]Family, error)
 	FamilyForUser(ctx context.Context, familyID, userID int64) (Family, error)
 	CreateFamily(ctx context.Context, userID int64, name, timezone string) (Family, error)
@@ -20,7 +21,7 @@ type Store interface {
 	UpdateEntry(ctx context.Context, familyID, entryID, userID int64, in EntryInput) (Entry, error)
 	DeleteEntry(ctx context.Context, familyID, entryID, userID int64, version int) error
 	EntryHistory(ctx context.Context, familyID, entryID int64) ([]Revision, error)
-	UpdateFamily(ctx context.Context, familyID int64, name, timezone, background string) (Family, error)
+	UpdateFamily(ctx context.Context, familyID int64, name, timezone, background, color string) (Family, error)
 }
 
 type Service struct {
@@ -115,14 +116,17 @@ func (s *Service) History(ctx context.Context, familyID, entryID, userID int64) 
 	return s.store.EntryHistory(ctx, familyID, entryID)
 }
 
-func (s *Service) UpdateFamily(ctx context.Context, familyID, userID int64, name, timezone, background string) (Family, error) {
+func (s *Service) UpdateFamily(ctx context.Context, familyID, userID int64, name, timezone, background, color string) (Family, error) {
 	if _, err := s.store.FamilyForUser(ctx, familyID, userID); err != nil {
 		return Family{}, err
 	}
 	if err := ValidateFamily(name, timezone, background); err != nil {
 		return Family{}, err
 	}
-	return s.store.UpdateFamily(ctx, familyID, name, timezone, background)
+	if color != "" && !colorPattern.MatchString(color) {
+		return Family{}, ErrValidation
+	}
+	return s.store.UpdateFamily(ctx, familyID, name, timezone, background, color)
 }
 
 func timeParseDate(value string) (any, error) {
@@ -136,7 +140,7 @@ func (s *Service) MemberCalendars(ctx context.Context, familyID, userID int64) (
 	return s.store.MemberCalendars(ctx, familyID)
 }
 
-func (s *Service) CreateMemberCalendar(ctx context.Context, familyID, userID int64, name string) (MemberCalendar, error) {
+func (s *Service) CreateMemberCalendar(ctx context.Context, familyID, userID int64, name, color string) (MemberCalendar, error) {
 	if _, err := s.Family(ctx, familyID, userID); err != nil {
 		return MemberCalendar{}, err
 	}
@@ -144,5 +148,18 @@ func (s *Service) CreateMemberCalendar(ctx context.Context, familyID, userID int
 	if name == "" || utf8.RuneCountInString(name) > 60 {
 		return MemberCalendar{}, ErrValidation
 	}
-	return s.store.CreateMemberCalendar(ctx, familyID, userID, name)
+	if color == "" {
+		color = "#aadcff"
+	}
+	if !colorPattern.MatchString(color) {
+		return MemberCalendar{}, ErrValidation
+	}
+	return s.store.CreateMemberCalendar(ctx, familyID, userID, name, color)
+}
+
+func (s *Service) UpdateMemberCalendarColor(ctx context.Context, familyID, userID, calendarID int64, color string) error {
+	if !colorPattern.MatchString(color) {
+		return ErrValidation
+	}
+	return s.store.UpdateMemberCalendarColor(ctx, familyID, userID, calendarID, color)
 }

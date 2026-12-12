@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { api, jsonOptions } from '../lib/api';
 import type { Family, TelegramSettings } from '../lib/types';
+import { CalendarColor } from './CalendarColor';
 import { Dialog } from './Dialog';
 
 export function SettingsDialog({ family, onClose, onFamily }: { family: Family; onClose: () => void; onFamily: (family: Family) => void }) {
   const [name, setName] = useState(family.name);
   const [timezone, setTimezone] = useState(family.timezone);
+  const [color, setColor] = useState(family.color);
   const [background, setBackground] = useState(family.background);
   const [invite, setInvite] = useState('');
   const [connectCode, setConnectCode] = useState('');
@@ -24,7 +26,7 @@ export function SettingsDialog({ family, onClose, onFamily }: { family: Family; 
     event.preventDefault();
     setError('');
     try {
-      const result = await api<{ family: Family }>(`/api/families/${family.id}`, jsonOptions('PATCH', { name, timezone, background }));
+      const result = await api<{ family: Family }>(`/api/families/${family.id}`, jsonOptions('PATCH', { name, timezone, background, color }));
       onFamily(result.family);
       setMessage('Оформление сохранено');
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Не удалось сохранить'); }
@@ -59,6 +61,7 @@ export function SettingsDialog({ family, onClose, onFamily }: { family: Family; 
             <label>Фон<select value={background} onChange={(event) => setBackground(event.target.value)}>
               <option value="metal">Светлый металл</option><option value="cream">Тёплая бумага</option><option value="sage">Тёмный зелёный</option>
             </select></label>
+            <CalendarColor label="Цвет карточек семейного календаря" value={color} onChange={setColor} />
             <button className="primary-button">Сохранить оформление</button>
           </form>
         </section>

@@ -112,6 +112,7 @@ func TestFamilyCalendarJourney(t *testing.T) {
 		}
 	}
 	fillLabel(t, page, "Название календаря", "Работа")
+	click(t, page, "Фисташковый", true)
 	click(t, page, "Создать календарь", true)
 	filter := page.GetByLabel("Семья Тест · Работа")
 	visible(t, filter)
@@ -134,6 +135,13 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	click(t, page, "Сохранить", true)
 	stripe := page.Locator(".range-sticker:has-text('Гости')")
 	visible(t, stripe)
+	checkColor(t, page, ".sticker", "rgb(255, 252, 196)")
+	checkColor(t, page, ".range-sticker", "rgb(216, 237, 194)")
+	click(t, page, "Изменить цвет календаря Работа", true)
+	click(t, page, "Сиреневый", true)
+	click(t, page, "Сохранить цвет", true)
+	checkColor(t, page, ".range-sticker", "rgb(217, 209, 239)")
+	checkColor(t, page, ".sticker", "rgb(255, 252, 196)")
 	if count, err := stripe.Count(); err != nil || count != 1 {
 		t.Fatalf("expected one range: %v %v", count, err)
 	}
@@ -189,6 +197,10 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	}
 
 	click(t, page, "Настройки")
+	click(t, page, "Розовый", true)
+	click(t, page, "Сохранить оформление", true)
+	checkColor(t, page, ".sticker", "rgb(255, 206, 219)")
+	checkColor(t, page, ".range-sticker", "rgb(217, 209, 239)")
 	click(t, page, "Создать код подключения")
 	visible(t, page.Locator(".secret-code output").Last())
 	click(t, page, "Закрыть")
@@ -197,6 +209,8 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	fillLabel(t, page, "Пароль", "password123")
 	click(t, page, "Войти", true)
 	visible(t, page.GetByText("Купить молоко и хлеб", playwright.PageGetByTextOptions{Exact: playwright.Bool(true)}).First())
+	checkColor(t, page, ".sticker", "rgb(255, 206, 219)")
+	checkColor(t, page, ".range-sticker", "rgb(217, 209, 239)")
 	if len(consoleErrors) != 0 {
 		t.Fatalf("browser console errors: %#v", consoleErrors)
 	}
@@ -235,5 +249,16 @@ func screenshot(t *testing.T, page playwright.Page, name string) {
 	path := filepath.Join(screenshotDir, name)
 	if _, err := page.Screenshot(playwright.PageScreenshotOptions{Path: playwright.String(path), FullPage: playwright.Bool(true)}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func checkColor(t *testing.T, page playwright.Page, selector, color string) {
+	t.Helper()
+	_, err := page.WaitForFunction(`([selector, expected]) => {
+ const card = document.querySelector(selector);
+ return card && getComputedStyle(card).backgroundColor === expected;
+ }`, []string{selector, color}, playwright.PageWaitForFunctionOptions{Timeout: playwright.Float(6000)})
+	if err != nil {
+		t.Fatalf("%s expected %s: %v", selector, color, err)
 	}
 }

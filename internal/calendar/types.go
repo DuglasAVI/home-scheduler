@@ -3,6 +3,7 @@ package calendar
 import "encoding/json"
 
 type Family struct {
+	Color      string `json:"color"`
 	ID         int64  `json:"id"`
 	Name       string `json:"name"`
 	Timezone   string `json:"timezone"`
@@ -18,6 +19,7 @@ type Member struct {
 }
 
 type MemberCalendar struct {
+	Color   string `json:"color"`
 	ID      int64  `json:"id"`
 	Name    string `json:"name"`
 	OwnerID int64  `json:"ownerId"`

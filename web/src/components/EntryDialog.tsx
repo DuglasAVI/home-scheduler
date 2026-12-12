@@ -8,7 +8,6 @@ import type { Entry, EntryInput, Revision, MemberCalendar } from '../lib/types';
 import { calendarLabel } from './CalendarFilters';
 import { Dialog } from './Dialog';
 
-const colors = ['#fffcc4', '#ffcedb', '#aadcff', '#ffdbda', '#d8edc2', '#d9d1ef'];
 const schema = z.object({
   title: z.string().trim().min(1, 'Введите название').max(160),
   notes: z.string().max(5000),
@@ -18,7 +17,6 @@ const schema = z.object({
   startTime: z.string(),
   kind: z.enum(['task', 'event', 'reminder']),
   status: z.enum(['open', 'done']),
-  color: z.string(),
 });
 type Fields = z.infer<typeof schema>;
 
@@ -36,18 +34,19 @@ type Props = {
 export function EntryDialog({ familyId, calendars, defaultCalendarId, entry, initialDate, onClose, onSave, onDelete }: Props) {
   const [error, setError] = useState('');
   const [history, setHistory] = useState<Revision[] | null>(null);
-  const { register, handleSubmit, watch, setValue, formState } = useForm<Fields>({
+  const { register, handleSubmit, watch, formState } = useForm<Fields>({
     resolver: zodResolver(schema),
     defaultValues: entry ? {
       calendarId: entry.calendarId, endDate: entry.endDate === entry.entryDate ? '' : entry.endDate,
       title: entry.title, notes: entry.notes, entryDate: entry.entryDate, startTime: entry.startTime,
-      kind: entry.kind, status: entry.status, color: entry.color,
+      kind: entry.kind, status: entry.status,
     } : {
       calendarId: defaultCalendarId, endDate: '',
-      title: '', notes: '', entryDate: isoDate(initialDate), startTime: '', kind: 'task', status: 'open', color: colors[0],
+      title: '', notes: '', entryDate: isoDate(initialDate), startTime: '', kind: 'task', status: 'open',
     },
   });
-  const selectedColor = watch('color');
+  const calendarId = watch('calendarId');
+  const selectedColor = calendars.find(c => c.id === calendarId)?.color;
 
   const submit = handleSubmit(async (fields) => {
     setError('');
@@ -76,7 +75,7 @@ export function EntryDialog({ familyId, calendars, defaultCalendarId, entry, ini
         <div className="form-grid">
           <label>Начало<input type="date" {...register('entryDate')} required /></label>
           <label>До (включительно)<input type="date" min={watch('entryDate')} {...register('endDate')} /></label>
-          <label>Календарь<select {...register('calendarId', { valueAsNumber: true })}>
+          <label>Календарь<select style={{ borderLeft: '8px solid ' + (selectedColor ?? 'transparent') }} {...register('calendarId', { valueAsNumber: true })}>
             {calendars.map(c => <option key={c.id} value={c.id}>{calendarLabel(c)}</option>)}
             {entry && !calendars.some(c => c.id === entry.calendarId) && <option value={entry.calendarId}>Календарь участника</option>}
           </select></label>
@@ -85,9 +84,6 @@ export function EntryDialog({ familyId, calendars, defaultCalendarId, entry, ini
           <label>Статус<select {...register('status')}><option value="open">В работе</option><option value="done">Выполнено</option></select></label>
         </div>
         <label>Заметка<textarea rows={3} maxLength={5000} {...register('notes')} /></label>
-        <fieldset className="color-picker"><legend>Цвет стикера</legend>
-          {colors.map((color) => <button type="button" key={color} aria-label={`Цвет ${color}`} className={selectedColor === color ? 'selected' : ''} style={{ background: color }} onClick={() => setValue('color', color)} />)}
-        </fieldset>
         {error && <div className="form-error" role="alert">{error}</div>}
         <div className="dialog-actions">
           {entry && onDelete && <button type="button" className="danger-button" onClick={async () => {

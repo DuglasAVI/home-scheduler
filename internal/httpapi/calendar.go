@@ -18,6 +18,7 @@ func (s *Server) families(w http.ResponseWriter, r *http.Request, user auth.User
 }
 
 type familyRequest struct {
+	Color      string `json:"color"`
 	Name       string `json:"name"`
 	Timezone   string `json:"timezone"`
 	Background string `json:"background"`
@@ -61,7 +62,7 @@ func (s *Server) updateFamily(w http.ResponseWriter, r *http.Request, user auth.
 	if !decode(w, r, &request) {
 		return
 	}
-	family, err := s.calendar.UpdateFamily(r.Context(), familyID, user.ID, request.Name, request.Timezone, request.Background)
+	family, err := s.calendar.UpdateFamily(r.Context(), familyID, user.ID, request.Name, request.Timezone, request.Background, request.Color)
 	if err != nil {
 		s.serviceError(w, err)
 		return
@@ -185,14 +186,15 @@ func (s *Server) createMemberCalendar(w http.ResponseWriter, r *http.Request, us
 		return
 	}
 	var input struct {
-		Name string `json:"name"`
+		Name  string `json:"name"`
+		Color string `json:"color"`
 	}
 	if !decode(w, r, &input) {
 		return
 	}
-	c, err := s.calendar.CreateMemberCalendar(r.Context(), id, user.ID, input.Name)
+	c, err := s.calendar.CreateMemberCalendar(r.Context(), id, user.ID, input.Name, input.Color)
 	if err == calendar.ErrValidation {
-		writeError(w, http.StatusBadRequest, "Укажите уникальное название длиной до 60 символов")
+		writeError(w, http.StatusBadRequest, "Проверьте цвет и укажите уникальное название длиной до 60 символов")
 		return
 	}
 	if err != nil {
@@ -200,4 +202,24 @@ func (s *Server) createMemberCalendar(w http.ResponseWriter, r *http.Request, us
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"calendar": c})
+}
+
+func (s *Server) updateMemberCalendar(w http.ResponseWriter, r *http.Request, user auth.User) {
+	familyID, ok := pathID(r, "familyID")
+	calendarID, valid := pathID(r, "calendarID")
+	if !ok || !valid {
+		writeError(w, http.StatusBadRequest, "Некорректный календарь")
+		return
+	}
+	var input struct {
+		Color string `json:"color"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if err := s.calendar.UpdateMemberCalendarColor(r.Context(), familyID, user.ID, calendarID, input.Color); err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
+import { CalendarColor, nextColor } from './CalendarColor';
+import { Plus, Pencil } from 'lucide-react';
 import { api, jsonOptions } from '../lib/api';
 import type { MemberCalendar } from '../lib/types';
 import { Dialog } from './Dialog';
@@ -17,7 +18,7 @@ function readHidden(key: string): number[] {
   } catch { return []; }
 }
 
-export function useCalendars(userId?: number, familyId?: number) {
+export function useCalendars(userId?: number, familyId?: number, familyColor = '#fffcc4') {
   const client = useQueryClient();
   const key = ['calendars', userId, familyId];
   const path = '/api/families/' + familyId + '/calendars';
@@ -35,38 +36,60 @@ export function useCalendars(userId?: number, familyId?: number) {
     setSelection({ key: storageKey, hidden: next });
     try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Session only */ }
   }
-  async function create(name: string) {
-    const { calendar } = await api<{ calendar: MemberCalendar }>(path, jsonOptions('POST', { name }));
+  async function create(name: string, color: string) {
+    const { calendar } = await api<{ calendar: MemberCalendar }>(path, jsonOptions('POST', { name, color }));
     toggle(calendar.id, true);
     await client.invalidateQueries({ queryKey: key });
   }
-  return { calendars: [shared, ...(query.data?.calendars ?? [])], hidden, toggle, create, error: query.isError };
+  async function recolor(id: number, color: string) {
+    await api(path + '/' + id, jsonOptions('PATCH', { color }));
+    await Promise.all([
+      client.invalidateQueries({ queryKey: key }),
+      client.invalidateQueries({ queryKey: ['entries', userId, familyId] }),
+    ]);
+  }
+  return { userId, recolor, calendars: [{ ...shared, color: familyColor }, ...(query.data?.calendars ?? [])], hidden, toggle, create, error: query.isError };
 }
 
-export function CalendarFilters({ calendars, hidden, toggle, create, error }: ReturnType<typeof useCalendars>) {
-  const [open, setOpen] = useState(false);
+export function CalendarFilters({ userId, recolor, calendars, hidden, toggle, create, error }: ReturnType<typeof useCalendars>) {
+  const [editing, setEditing] = useState<MemberCalendar | 'new' | null>(null);
+  const [color, setColor] = useState('');
+  function open(target: MemberCalendar | 'new') {
+    setColor(target === 'new' ? nextColor(calendars.map(c => c.color)) : target.color);
+    setEditing(target);
+    setMessage('');
+  }
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   return <section className="calendar-filters" aria-label="Календари">
-    {calendars.map(c => <label key={c.id}>
-      <input type="checkbox" checked={!hidden.includes(c.id)} onChange={event => toggle(c.id, event.target.checked)} />
-      {calendarLabel(c)}
-    </label>)}
-    <button className="text-button" onClick={() => { setOpen(true); setMessage(''); }}><Plus size={16}/>Личный календарь</button>
+    {calendars.map(c => <div key={c.id} className="calendar-filter">
+      <label style={{ backgroundColor: c.color }}>
+        <input type="checkbox" checked={!hidden.includes(c.id)} onChange={event => toggle(c.id, event.target.checked)} />
+        {calendarLabel(c)}
+      </label>
+      {c.ownerId === userId && <button className="icon-button" title="Изменить цвет" aria-label={'Изменить цвет календаря ' + c.name}
+        onClick={() => open(c)}><Pencil size={16} /></button>}
+    </div>)}
+    <button className="text-button" onClick={() => open('new')}><Plus size={16}/>Личный календарь</button>
     {error && <span role="alert">Не удалось загрузить список календарей</span>}
-    {open && <Dialog title="Новый личный календарь" onClose={() => setOpen(false)}>
-      <p>Все участники этой семьи смогут видеть, добавлять и менять записи.</p>
+    {editing && <Dialog title={editing === 'new' ? 'Новый личный календарь' : 'Цвет календаря «' + editing.name + '»'} onClose={() => setEditing(null)}>
+      <p>{editing === 'new' ? 'Все участники этой семьи смогут видеть, добавлять и менять записи.' : 'Цвет изменится у всех карточек этого календаря для всей семьи.'}</p>
       <form className="entry-form" onSubmit={async event => {
         event.preventDefault();
         const name = String(new FormData(event.currentTarget).get('name')).trim();
         setBusy(true);
-        try { await create(name); setOpen(false); }
-        catch (reason) { setMessage(reason instanceof Error ? reason.message : 'Не удалось создать календарь'); }
+        try {
+          if (editing === 'new') await create(name, color);
+          else await recolor(editing.id, color);
+          setEditing(null);
+        }
+        catch (reason) { setMessage(reason instanceof Error ? reason.message : 'Не удалось сохранить календарь'); }
         finally { setBusy(false); }
       }}>
-        <label>Название календаря<input name="name" autoFocus maxLength={60} required placeholder="Работа, занятия, поездки" /></label>
+        {editing === 'new' && <label>Название календаря<input name="name" autoFocus maxLength={60} required placeholder="Работа, занятия, поездки" /></label>}
+        <CalendarColor label="Цвет карточек" value={color} onChange={setColor} />
         {message && <span role="alert" className="form-error">{message}</span>}
-        <button className="primary-button" disabled={busy}>Создать календарь</button>
+        <button className="primary-button" disabled={busy}>{editing === 'new' ? 'Создать календарь' : 'Сохранить цвет'}</button>
       </form>
     </Dialog>}
   </section>;

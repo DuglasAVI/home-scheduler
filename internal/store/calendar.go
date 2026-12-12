@@ -16,7 +16,7 @@ import (
 
 func (p *Postgres) FamiliesByUser(ctx context.Context, userID int64) ([]calendar.Family, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT f.id, f.name, f.timezone, f.background, m.role FROM families f
+		`SELECT f.id, f.name, f.timezone, f.background, f.calendar_color, m.role FROM families f
 		 JOIN family_members m ON m.family_id = f.id WHERE m.user_id = $1 ORDER BY f.id`, userID)
 	if err != nil {
 		return nil, err
@@ -25,7 +25,7 @@ func (p *Postgres) FamiliesByUser(ctx context.Context, userID int64) ([]calendar
 	families := []calendar.Family{}
 	for rows.Next() {
 		var f calendar.Family
-		if err := rows.Scan(&f.ID, &f.Name, &f.Timezone, &f.Background, &f.Role); err != nil {
+		if err := rows.Scan(&f.ID, &f.Name, &f.Timezone, &f.Background, &f.Color, &f.Role); err != nil {
 			return nil, err
 		}
 		families = append(families, f)
@@ -36,9 +36,9 @@ func (p *Postgres) FamiliesByUser(ctx context.Context, userID int64) ([]calendar
 func (p *Postgres) FamilyForUser(ctx context.Context, familyID, userID int64) (calendar.Family, error) {
 	var f calendar.Family
 	err := p.db.QueryRowContext(ctx,
-		`SELECT f.id, f.name, f.timezone, f.background, m.role FROM families f
+		`SELECT f.id, f.name, f.timezone, f.background, f.calendar_color, m.role FROM families f
 		 JOIN family_members m ON m.family_id = f.id WHERE f.id = $1 AND m.user_id = $2`, familyID, userID).
-		Scan(&f.ID, &f.Name, &f.Timezone, &f.Background, &f.Role)
+		Scan(&f.ID, &f.Name, &f.Timezone, &f.Background, &f.Color, &f.Role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return calendar.Family{}, calendar.ErrNotFound
 	}
@@ -54,8 +54,8 @@ func (p *Postgres) CreateFamily(ctx context.Context, userID int64, name, timezon
 	var f calendar.Family
 	err = tx.QueryRowContext(ctx,
 		`INSERT INTO families (name, timezone, created_by) VALUES ($1, $2, $3)
-		 RETURNING id, name, timezone, background`, name, timezone, userID).
-		Scan(&f.ID, &f.Name, &f.Timezone, &f.Background)
+		 RETURNING id, name, timezone, background, calendar_color`, name, timezone, userID).
+		Scan(&f.ID, &f.Name, &f.Timezone, &f.Background, &f.Color)
 	if err != nil {
 		return calendar.Family{}, err
 	}
@@ -70,12 +70,13 @@ func (p *Postgres) CreateFamily(ctx context.Context, userID int64, name, timezon
 	return f, nil
 }
 
-func (p *Postgres) UpdateFamily(ctx context.Context, familyID int64, name, timezone, background string) (calendar.Family, error) {
+func (p *Postgres) UpdateFamily(ctx context.Context, familyID int64, name, timezone, background, color string) (calendar.Family, error) {
 	var f calendar.Family
 	err := p.db.QueryRowContext(ctx,
-		`UPDATE families SET name = $2, timezone = $3, background = $4 WHERE id = $1
-		 RETURNING id, name, timezone, background`, familyID, strings.TrimSpace(name), timezone, background).
-		Scan(&f.ID, &f.Name, &f.Timezone, &f.Background)
+		`UPDATE families SET name = $2, timezone = $3, background = $4,
+ calendar_color = COALESCE(NULLIF($5, ''), calendar_color) WHERE id = $1
+		 RETURNING id, name, timezone, background, calendar_color`, familyID, strings.TrimSpace(name), timezone, background, color).
+		Scan(&f.ID, &f.Name, &f.Timezone, &f.Background, &f.Color)
 	return f, err
 }
 
@@ -129,8 +130,8 @@ func (p *Postgres) JoinFamily(ctx context.Context, userID int64, code string) (c
 	}
 	var f calendar.Family
 	err = tx.QueryRowContext(ctx,
-		`SELECT id, name, timezone, background FROM families WHERE id = $1`, familyID).
-		Scan(&f.ID, &f.Name, &f.Timezone, &f.Background)
+		`SELECT id, name, timezone, background, calendar_color FROM families WHERE id = $1`, familyID).
+		Scan(&f.ID, &f.Name, &f.Timezone, &f.Background, &f.Color)
 	if err != nil {
 		return calendar.Family{}, err
 	}
@@ -165,8 +166,10 @@ func scanEntry(row scanner) (calendar.Entry, error) {
 }
 
 const entrySelect = `SELECT e.id, e.family_id, e.title, e.notes, e.entry_date, e.start_time,
- e.kind, e.status, e.color, e.version, creator.username, updater.username, e.updated_at, e.end_date, COALESCE(e.calendar_id,0)
- FROM entries e JOIN users creator ON creator.id = e.created_by JOIN users updater ON updater.id = e.updated_by`
+ e.kind, e.status, COALESCE(mc.color, f.calendar_color), e.version, creator.username, updater.username, e.updated_at, e.end_date, COALESCE(e.calendar_id,0)
+ FROM entries e JOIN families f ON f.id = e.family_id
+ LEFT JOIN member_calendars mc ON mc.id = e.calendar_id AND mc.family_id = e.family_id
+ JOIN users creator ON creator.id = e.created_by JOIN users updater ON updater.id = e.updated_by`
 
 func (p *Postgres) ListEntries(ctx context.Context, familyID int64, from, to string) ([]calendar.Entry, error) {
 	rows, err := p.db.QueryContext(ctx, entrySelect+
@@ -215,9 +218,9 @@ func (p *Postgres) CreateEntry(ctx context.Context, familyID, userID int64, in c
 	}
 	var id int64
 	err = tx.QueryRowContext(ctx,
-		`INSERT INTO entries (family_id, title, notes, entry_date, start_time, kind, status, color, created_by, updated_by, end_date, calendar_id)
-		 VALUES ($1,$2,$3,$4,NULLIF($5,'')::time,$6,$7,$8,$9,$9,$10,NULLIF($11::bigint,0)) RETURNING id`,
-		familyID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Status, in.Color, userID, in.EndDate, in.CalendarID).Scan(&id)
+		`INSERT INTO entries (family_id, title, notes, entry_date, start_time, kind, status, created_by, updated_by, end_date, calendar_id)
+		 VALUES ($1,$2,$3,$4,NULLIF($5,'')::time,$6,$7,$8,$8,$9,NULLIF($10::bigint,0)) RETURNING id`,
+		familyID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Status, userID, in.EndDate, in.CalendarID).Scan(&id)
 	if err != nil {
 		return calendar.Entry{}, err
 	}
@@ -254,8 +257,8 @@ func (p *Postgres) UpdateEntry(ctx context.Context, familyID, entryID, userID in
 	}
 	_, err = tx.ExecContext(ctx,
 		`UPDATE entries SET title=$2, notes=$3, entry_date=$4, start_time=NULLIF($5,'')::time, kind=$6,
-		 status=$7, color=$8, version=version+1, updated_by=$9, end_date=$10, calendar_id=NULLIF($11::bigint,0), updated_at=now() WHERE id=$1`,
-		entryID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Status, in.Color, userID, in.EndDate, in.CalendarID)
+		 status=$7, version=version+1, updated_by=$8, end_date=$9, calendar_id=NULLIF($10::bigint,0), updated_at=now() WHERE id=$1`,
+		entryID, in.Title, in.Notes, in.EntryDate, in.StartTime, in.Kind, in.Status, userID, in.EndDate, in.CalendarID)
 	if err != nil {
 		return calendar.Entry{}, err
 	}
@@ -338,7 +341,7 @@ func checkCalendar(ctx context.Context, tx *sql.Tx, familyID, id int64) error {
 }
 
 func (p *Postgres) MemberCalendars(ctx context.Context, familyID int64) ([]calendar.MemberCalendar, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT c.id, c.name, c.owner_id, u.username
+	rows, err := p.db.QueryContext(ctx, `SELECT c.id, c.name, c.owner_id, u.username, c.color
  FROM member_calendars c JOIN users u ON u.id=c.owner_id
  WHERE c.family_id=$1 ORDER BY u.username, c.name, c.id`, familyID)
 	if err != nil {
@@ -348,7 +351,7 @@ func (p *Postgres) MemberCalendars(ctx context.Context, familyID int64) ([]calen
 	list := []calendar.MemberCalendar{}
 	for rows.Next() {
 		var c calendar.MemberCalendar
-		if err := rows.Scan(&c.ID, &c.Name, &c.OwnerID, &c.Owner); err != nil {
+		if err := rows.Scan(&c.ID, &c.Name, &c.OwnerID, &c.Owner, &c.Color); err != nil {
 			return nil, err
 		}
 		list = append(list, c)
@@ -356,12 +359,22 @@ func (p *Postgres) MemberCalendars(ctx context.Context, familyID int64) ([]calen
 	return list, rows.Err()
 }
 
-func (p *Postgres) CreateMemberCalendar(ctx context.Context, familyID, userID int64, name string) (calendar.MemberCalendar, error) {
+func (p *Postgres) CreateMemberCalendar(ctx context.Context, familyID, userID int64, name, color string) (calendar.MemberCalendar, error) {
 	var c calendar.MemberCalendar
-	err := p.db.QueryRowContext(ctx, `INSERT INTO member_calendars(family_id,owner_id,name) VALUES($1,$2,$3)
- RETURNING id,name,owner_id,(SELECT username FROM users WHERE id=$2)`, familyID, userID, name).Scan(&c.ID, &c.Name, &c.OwnerID, &c.Owner)
+	err := p.db.QueryRowContext(ctx, `INSERT INTO member_calendars(family_id,owner_id,name,color) VALUES($1,$2,$3,$4)
+ RETURNING id,name,owner_id,(SELECT username FROM users WHERE id=$2),color`, familyID, userID, name, color).Scan(&c.ID, &c.Name, &c.OwnerID, &c.Owner, &c.Color)
 	if isUniqueViolation(err) {
 		return c, calendar.ErrValidation
 	}
 	return c, err
+}
+
+func (p *Postgres) UpdateMemberCalendarColor(ctx context.Context, familyID, userID, calendarID int64, color string) error {
+	var id int64
+	err := p.db.QueryRowContext(ctx, `UPDATE member_calendars SET color=$4
+ WHERE family_id=$1 AND owner_id=$2 AND id=$3 RETURNING id`, familyID, userID, calendarID, color).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return calendar.ErrNotFound
+	}
+	return err
 }

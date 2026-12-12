@@ -1,6 +1,6 @@
 export type User = { id: number; username: string };
-export type Family = { id: number; name: string; timezone: string; background: string; role: string };
-export type MemberCalendar = { id: number; ownerId: number; owner: string; name: string };
+export type Family = { color: string; id: number; name: string; timezone: string; background: string; role: string };
+export type MemberCalendar = { color: string; id: number; ownerId: number; owner: string; name: string };
 export type Entry = {
   id: number;
   familyId: number;
@@ -18,7 +18,7 @@ export type Entry = {
   updatedBy: string;
   updatedAt: string;
 };
-export type EntryInput = Omit<Entry, 'id' | 'familyId' | 'createdBy' | 'updatedBy' | 'updatedAt'>;
+export type EntryInput = Omit<Entry, 'color' | 'id' | 'familyId' | 'createdBy' | 'updatedBy' | 'updatedAt'>;
 export type Revision = { id: number; action: string; actor: string; createdAt: string };
 export type TelegramSettings = {
   id: number;

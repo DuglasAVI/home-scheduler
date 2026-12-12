@@ -59,6 +59,7 @@ export default function App() {
     queryFn: () => api<{ families: Family[] }>('/api/families'),
     enabled: Boolean(user),
     select: (result) => result.families,
+    refetchInterval: 30_000,
   });
   const families = useMemo(() => familiesQuery.data ?? [], [familiesQuery.data]);
   const family = families.find((item) => item.id === familyId) ?? families[0];
@@ -76,7 +77,7 @@ export default function App() {
     select: (result) => result.entries,
     refetchInterval: 30_000,
   });
-  const filters = useCalendars(user?.id, family?.id);
+  const filters = useCalendars(user?.id, family?.id, family?.color);
   const entries = (entriesQuery.data ?? []).filter(entry => !filters.hidden.includes(entry.calendarId));
   const calendarName = (entry: Entry) => {
     const calendar = filters.calendars.find(c => c.id && c.id === entry.calendarId);
@@ -167,6 +168,7 @@ export default function App() {
         onClose={() => setEntryDialog(false)} onSave={saveEntry} onDelete={editing ? deleteEntry : undefined} />}
       {settingsOpen && <SettingsDialog family={family} onClose={() => setSettingsOpen(false)} onFamily={(updated) => {
         queryClient.setQueryData(['families', user.id], { families: families.map((item) => item.id === updated.id ? updated : item) });
+        queryClient.invalidateQueries({ queryKey: ['entries', user.id, updated.id] });
         setFamilyId(updated.id);
       }} />}
       {toast && <div className="toast" role="status">{toast}</div>}
