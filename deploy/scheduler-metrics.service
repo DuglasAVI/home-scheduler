@@ -1,0 +1,23 @@
+[Unit]
+Description=Filtered container metrics for Beszel
+After=docker.service
+Requires=scheduler-metrics.socket
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/scheduler/docker-metrics.py
+DynamicUser=yes
+SupplementaryGroups=docker
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+TasksMax=32
+MemoryMax=96M
+Restart=on-failure

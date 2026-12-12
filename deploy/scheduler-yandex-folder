@@ -1,0 +1,64 @@
+#!/usr/bin/python3
+"""Exchange a code for app-folder tokens and stage the root-only configuration."""
+from datetime import datetime, timedelta, timezone
+import fcntl
+import getpass
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+os.umask(0o077)
+os.chdir("/etc/scheduler-backup")
+client = Path("client-id").read_text().strip()
+if not re.fullmatch("[0-9a-f]{32}", client) or not sys.stdin.isatty():
+    sys.exit("Use an interactive root SSH session and configure client-id.")
+secret = getpass.getpass("Client secret of the restricted Yandex app (hidden): ").strip()
+if not re.fullmatch(r"[a-zA-Z0-9._~-]{12,256}", secret):
+    sys.exit("Invalid client secret format.")
+print("https://oauth.yandex.ru/authorize?response_type=code&client_id=" + client +
+      "&scope=cloud_api%3Adisk.app_folder")
+code = getpass.getpass("One-time verification code from Yandex (hidden): ").strip()
+params = urllib.parse.urlencode(dict(grant_type="authorization_code", client_id=client,
+                                    client_secret=secret, code=code)).encode()
+try:
+    with urllib.request.urlopen("https://oauth.yandex.ru/token", data=params, timeout=20) as res:
+        oauth = json.load(res)
+except urllib.error.HTTPError as ex:
+    sys.exit(f"Code exchange failed (HTTP {ex.code}). Check code and client secret.")
+if not oauth.get("access_token") or not oauth.get("refresh_token"):
+    sys.exit("Yandex did not return both tokens. Configuration unchanged.")
+if set(oauth.get("scope", "cloud_api:disk.app_folder").split()) != {"cloud_api:disk.app_folder"}:
+    sys.exit("Unexpected access scope.")
+token = oauth["access_token"]
+auth = dict(access_token=token, token_type="OAuth", refresh_token=oauth["refresh_token"])
+if oauth.get("expires_in"):
+    auth["expiry"] = (datetime.now(timezone.utc) + timedelta(seconds=int(oauth["expires_in"]))).isoformat()
+
+def check(path):
+    req = urllib.request.Request("https://cloud-api.yandex.net/v1/disk/resources?" +
+        urllib.parse.urlencode(dict(path=path, limit=0, fields="type")),
+        headers={"Authorization": "OAuth " + token})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as result:
+            return result.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+app, root = check("app:/"), check("disk:/")
+if app != 200 or root != 403:
+    sys.exit(f"Access not confirmed (app={app}, disk={root}). No change made.")
+content = "[yd]\ntype = yandex\napp_folder = true\nclient_id = " + client + "\nclient_secret = " + secret + "\ntoken = "
+content += json.dumps(auth) + "\n\n"
+content += Path("crypt.conf").read_text()
+lock = open("/run/scheduler-backup.lock", "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+Path("limited.tmp").write_text(content)
+os.replace("limited.tmp", "limited.conf")
+print("OK: app folder available, full disk access denied. Checking archived copies.", flush=True)
+lock.close()
+os.execv("/usr/local/sbin/scheduler-switch-folder", ["scheduler-switch-folder", *sys.argv[1:]])

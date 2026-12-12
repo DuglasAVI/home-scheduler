@@ -19,13 +19,18 @@ services:
   agent:
     image: henrygd/beszel-agent:0.21.2
     network_mode: host
+    user: "54123:54123"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
     restart: unless-stopped
     volumes:
       - ./beszel_socket:/beszel_socket
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./metrics:/metrics:ro
       - /etc/os-release:/etc/os-release:ro
     environment:
       LISTEN: /beszel_socket/beszel.sock
       KEY_FILE: /beszel_socket/key.pub
+      DOCKER_HOST: unix:///metrics/docker.sock
       DOCKER_IMAGE_CHECK: "false"
     logging: *logs

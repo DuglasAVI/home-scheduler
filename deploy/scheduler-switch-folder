@@ -1,0 +1,101 @@
+#!/usr/bin/python3
+"""Move encrypted backups to a verified restricted application folder without overwriting."""
+import configparser
+import fcntl
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess as sp
+import sys
+import tempfile
+
+sys.path.insert(0, "/opt/home-scheduler/deploy")
+import scheduler_backup as job
+
+BASE = Path("/etc/scheduler-backup")
+CANDIDATE = BASE / "limited.conf"
+ACTIVE = BASE / "rclone.conf"
+
+
+def read_config(path):
+    conf = configparser.RawConfigParser()
+    with path.open() as stream:
+        conf.read_file(stream)
+    return conf
+
+
+def rclone(config, *args):
+    return sp.check_output(["rclone", "--config", str(config), "--retries", "2",
+                            "--contimeout", "15s", "--timeout", "60s", *args], text=True)
+
+
+def check_write(tmp):
+    probe = "encrypted:check-" + secrets.token_hex(18)
+    src, dst = tmp / "probe", tmp / "readback"
+    src.write_bytes(os.urandom(64))
+    rclone(CANDIDATE, "copyto", str(src), probe, "--immutable")
+    try:
+        rclone(CANDIDATE, "copyto", probe, str(dst))
+        if job.digest(src) != job.digest(dst):
+            raise SystemExit("Encrypted probe failed")
+    finally:
+        rclone(CANDIDATE, "deletefile", probe)
+
+
+def migrate(tmp):
+    candidate = read_config(CANDIDATE)
+    if not candidate.getboolean("yd", "app_folder") or dict(candidate["encrypted"]) != dict(read_config(BASE / "crypt.conf")["encrypted"]):
+        raise SystemExit("Unexpected folder or recovery configuration")
+    rclone(CANDIDATE, "mkdir", "encrypted:")
+    check_write(tmp)
+    source = ACTIVE if ACTIVE.is_file() else CANDIDATE
+    if dict(read_config(source)["encrypted"]) != dict(candidate["encrypted"]):
+        raise SystemExit("Recovery keys do not match")
+    job.CONF = source
+    names = job.archives()
+    if not names and not ACTIVE.exists() and sys.argv[1:] == ["--new-folder"]:
+        CANDIDATE.chmod(0o600)
+        os.replace(CANDIDATE, ACTIVE)
+        print("New empty application folder configured")
+        return
+    if not names:
+        raise SystemExit("No previous archives found, keeping existing configuration")
+    job.CONF = CANDIDATE
+    existing = set(job.archives())
+    for name in names:
+        path = tmp / name
+        original = tmp / "original.bin"
+        raw = "yd:Backups/HomeScheduler/" + name + ".bin"
+        rclone(source, "copyto", raw, str(original), "--ignore-times")
+        if name not in existing:
+            rclone(CANDIDATE, "copyto", str(original), raw, "--immutable")
+        raw_copy = tmp / "copy.bin"
+        rclone(CANDIDATE, "copyto", raw, str(raw_copy), "--ignore-times")
+        if job.digest(original) != job.digest(raw_copy):
+            raise SystemExit("Encrypted archive mismatch")
+        job.download(name, path)
+        record = job.ROOT / "upload.json"
+        if record.is_file():
+            last = json.loads(record.read_text())
+            if last["name"] == name and job.digest(path) != last["sha256"]:
+                raise SystemExit("Decrypted archive mismatch")
+        if name == names[-1]:
+            job.test_restore(path)
+        path.unlink()
+        original.unlink()
+        raw_copy.unlink()
+    if not set(names).issubset(job.archives()):
+        raise SystemExit("Missing archives in destination")
+    CANDIDATE.chmod(0o600)
+    os.replace(CANDIDATE, ACTIVE)
+    print("Switched to application folder. Archives checked:", len(names))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] not in ([], ["--new-folder"]):
+        raise SystemExit("Unexpected arguments")
+    with open("/run/scheduler-backup.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with tempfile.TemporaryDirectory(dir=BASE) as folder:
+            migrate(Path(folder))

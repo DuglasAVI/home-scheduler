@@ -35,4 +35,16 @@ docker compose ps
 
 Для установки таймера нужны Python 3, curl, openssl и Docker. Установите `deploy/monitor.py` в `/opt/scheduler-monitor/`, `deploy/scheduler-owner` в `/usr/local/sbin/` с режимом 700. Создайте `/opt/scheduler-monitor` с режимом 700 и подкаталог `public` с режимом 755. В `/etc/default/scheduler-monitor` задайте MONITOR_IP равным публичному IPv4. Установите файлы service и timer в /etc/systemd/system, затем выполните `systemctl daemon-reload` и `systemctl enable --now scheduler-monitor.timer`. Скрипт рассчитан на Compose-проекты home-scheduler и scheduler-monitor с настройками по умолчанию.
 
-Шаблон `deploy/beszel.yml` используется в каталоге /opt/scheduler-monitor как compose.yml. Вначале запустите hub и создайте администратора через SSH-туннель. Запишите публичную часть ключа хаба в beszel_socket/key.pub с помощью `ssh-keygen -y -f beszel_data/id_ed25519 > beszel_socket/key.pub`. Добавьте систему с хостом /beszel_socket/beszel.sock, затем запустите agent. Docker-сокет доступен только доверенному агенту. Не публикуйте порт 8090 наружу.
+Шаблон `deploy/beszel.yml` используется в каталоге /opt/scheduler-monitor как compose.yml. Вначале запустите hub и создайте администратора через SSH-туннель. Запишите публичную часть ключа хаба в beszel_socket/key.pub с помощью `ssh-keygen -y -f beszel_data/id_ed25519 > beszel_socket/key.pub`. Добавьте систему с хостом /beszel_socket/beszel.sock, затем запустите agent. Не публикуйте порт 8090 наружу.
+
+## Права агента
+
+Перед запуском агента создайте отдельную группу scheduler-stats с GID 54123. Выдайте UID 54123 права записи на каталог beszel_socket и каталог данных агента. Установите deploy/docker-metrics.py в /usr/local/lib/scheduler/ с правами 644 и юниты scheduler-metrics.service и scheduler-metrics.socket в /etc/systemd/system. Выполните `systemctl daemon-reload` и `systemctl enable --now scheduler-metrics.socket`.
+
+Агент работает без root и capabilities. Через Unix-сокет ему доступны проверка связи, версия Docker, отфильтрованный список контейнеров и разовые измерения. Прокси получает доступ к настоящему сокету Docker через группу docker. Это привилегированный компонент, защищайте его код и файлы systemd от записи. После обновления проверьте свежесть данных контейнеров в Beszel.
+
+## Успешные SSH-входы
+
+Установите deploy/ssh-alert.py в /usr/local/lib/scheduler/ с правами 644. После настройки личного получателя установите scheduler-ssh-alert.service и scheduler-ssh-alert.timer в /etc/systemd/system. Выполните `systemctl daemon-reload`, затем `systemctl start scheduler-ssh-alert.service` и `systemctl enable --now scheduler-ssh-alert.timer`.
+
+Задача читает новые события Accepted из журнала ssh.service, включая входы для SCP и туннелей. Каждые 15 секунд она проверяет журнал и отправляет время по Москве, логин, IP и способ авторизации в личный чат. При сбое отправки курсор не меняется. Старые события до первого запуска не пересылаются. Если журнал успеет очиститься во время длительного сбоя, непрочитанные события будут потеряны. Изменять sshd или PAM не требуется.

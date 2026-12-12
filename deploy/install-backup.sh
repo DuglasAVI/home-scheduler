@@ -4,7 +4,7 @@ umask 077
 cd /opt/home-scheduler/deploy
 command -v rclone >/dev/null
 install -d -m 700 /etc/scheduler-backup /var/lib/scheduler-backup
-install -m 700 scheduler-yandex /usr/local/sbin/scheduler-yandex
+install -m 700 scheduler-yandex scheduler-yandex-folder scheduler-switch-folder /usr/local/sbin/
 install -m 644 scheduler-backup@.service scheduler-{backup,verify}.timer /etc/systemd/system/
 systemctl daemon-reload
 if [[ ${1:-} == --new-key ]]; then
