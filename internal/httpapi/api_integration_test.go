@@ -16,6 +16,7 @@ import (
 
 	"github.com/DuglasAVI/home-scheduler/internal/auth"
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+	"github.com/DuglasAVI/home-scheduler/internal/store"
 	"github.com/DuglasAVI/home-scheduler/internal/telegram"
 	"github.com/DuglasAVI/home-scheduler/internal/testdb"
 )
@@ -61,12 +62,21 @@ func (c *testClient) call(method, path string, body any, target any, expected in
 	}
 }
 
-func registerUser(t *testing.T, client *testClient, username string) auth.User {
+func seedInvite(t *testing.T, db *store.Postgres) string {
+	t.Helper()
+	code := strings.Repeat("a", 32)
+	if _, err := db.DB().Exec("INSERT INTO service_invites(token_hash) VALUES ($1)", auth.TokenHash(code)); err != nil {
+		t.Fatal(err)
+	}
+	return code
+}
+
+func registerUser(t *testing.T, db *store.Postgres, client *testClient, username string) auth.User {
 	t.Helper()
 	var result struct {
 		User auth.User `json:"user"`
 	}
-	client.call(http.MethodPost, "/api/register", map[string]string{"username": username, "password": "password123"}, &result, http.StatusCreated)
+	client.call(http.MethodPost, "/api/register", map[string]string{"code": seedInvite(t, db), "username": username, "password": "password123"}, &result, http.StatusCreated)
 	return result.User
 }
 
@@ -85,9 +95,9 @@ func TestFamilyEntriesHistoryAndConflicts(t *testing.T) {
 	defer server.Close()
 	anya := newTestClient(t, server.URL)
 	boris := newTestClient(t, server.URL)
-	registerUser(t, anya, "Аня")
+	registerUser(t, database, anya, "Аня")
 	family := createFamily(t, anya, "Семья")
-	registerUser(t, boris, "Борис")
+	registerUser(t, database, boris, "Борис")
 
 	anya.call(http.MethodGet, "/api/families/"+id(family.ID)+"/entries?from=2026-12-14&to=2026-12-20", nil, nil, http.StatusOK)
 	boris.call(http.MethodGet, "/api/families/"+id(family.ID)+"/entries?from=2026-12-14&to=2026-12-20", nil, nil, http.StatusNotFound)
@@ -139,7 +149,7 @@ func TestTelegramScheduledPublication(t *testing.T) {
 	server := httptest.NewServer(New(auth.NewService(database), calendar.NewService(database), database, nil, false))
 	defer server.Close()
 	user := newTestClient(t, server.URL)
-	account := registerUser(t, user, "Телеграм")
+	account := registerUser(t, database, user, "Телеграм")
 	family := createFamily(t, user, "Публикации")
 	// Choose a future Monday so the database's real now() is never ahead of the test clock.
 	monday := time.Now().UTC().AddDate(0, 0, 7)
@@ -203,7 +213,7 @@ func id(value int64) string {
 func TestTelegramRetryAndRecovery(t *testing.T) {
 	db, _ := testdb.New(t)
 	ctx := context.Background()
-	user, _, err := auth.NewService(db).Register(ctx, "queueuser", "password123")
+	user, _, err := auth.NewService(db).Register(ctx, "queueuser", "password123", seedInvite(t, db))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,8 +268,8 @@ func TestSharedMemberCalendarsAndRanges(t *testing.T) {
 	server := httptest.NewServer(New(auth.NewService(db), calendar.NewService(db), db, nil, false))
 	defer server.Close()
 	a, b := newTestClient(t, server.URL), newTestClient(t, server.URL)
-	owner := registerUser(t, a, "Катя")
-	registerUser(t, b, "Саша")
+	owner := registerUser(t, db, a, "Катя")
+	registerUser(t, db, b, "Саша")
 	family := createFamily(t, a, "Дом")
 	other := createFamily(t, b, "Другая")
 	base := "/api/families/" + id(family.ID)
@@ -319,7 +329,7 @@ func TestSharedMemberCalendarsAndRanges(t *testing.T) {
 func TestTelegramBindingIsolation(t *testing.T) {
 	db, _ := testdb.New(t)
 	ctx := context.Background()
-	user, _, err := auth.NewService(db).Register(ctx, "chatowner", "password123")
+	user, _, err := auth.NewService(db).Register(ctx, "chatowner", "password123", seedInvite(t, db))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,11 +383,11 @@ func TestReminderSeriesAndMembership(t *testing.T) {
 	server := httptest.NewServer(New(auth.NewService(database), calendar.NewService(database), database, nil, false))
 	defer server.Close()
 	owner := newTestClient(t, server.URL)
-	account := registerUser(t, owner, "OwnerTest")
+	account := registerUser(t, database, owner, "OwnerTest")
 	family := createFamily(t, owner, "Home")
 	root := "/api/families/" + id(family.ID)
 	other := newTestClient(t, server.URL)
-	member := registerUser(t, other, "GuestTest")
+	member := registerUser(t, database, other, "GuestTest")
 	var invite map[string]string
 	owner.call("POST", root+"/invites", map[string]any{}, &invite, 201)
 	other.call("POST", "/api/families/join", map[string]string{"code": invite["code"]}, nil, 200)
@@ -476,4 +486,52 @@ func TestReminderSeriesAndMembership(t *testing.T) {
 		other.call("POST", "/api/login", map[string]string{"username": "OwnerTest", "password": "password123"}, nil, 401)
 	}
 	other.call("POST", "/api/login", map[string]string{"username": "OwnerTest", "password": "password123"}, nil, 429)
+}
+
+func TestServiceInvites(t *testing.T) {
+	db, _ := testdb.New(t)
+	svc := auth.NewService(db)
+	server := httptest.NewServer(New(svc, calendar.NewService(db), db, nil, false))
+	defer server.Close()
+	guest := newTestClient(t, server.URL)
+	owner := newTestClient(t, server.URL)
+	input := map[string]string{"username": "Owner", "password": "password123"}
+	guest.call("POST", "/api/service-invites", map[string]string{}, nil, 401)
+	guest.call("POST", "/api/register", input, nil, 400)
+	registerUser(t, db, owner, "Owner")
+	family := createFamily(t, owner, "Private")
+	var invite struct{ Code string }
+	owner.call("POST", "/api/families/"+strconv.FormatInt(family.ID, 10)+"/invites", map[string]string{}, &invite, 201)
+	input["code"] = invite.Code
+	guest.call("POST", "/api/register", input, nil, 400)
+	owner.call("POST", "/api/service-invites", map[string]string{}, &invite, 201)
+	input["code"] = invite.Code
+	guest.call("POST", "/api/register", input, nil, 409)
+	input["username"] = "Guest"
+	guest.call("POST", "/api/register", input, nil, 201)
+	input["username"] = "Again"
+	guest.call("POST", "/api/register", input, nil, 400)
+	var list struct{ Families []calendar.Family }
+	guest.call("GET", "/api/families", nil, &list, 200)
+	if len(list.Families) != 0 {
+		t.Fatal("unexpected family access")
+	}
+	guest.call("POST", "/api/service-invites", map[string]string{}, &invite, 201)
+	if _, err := db.DB().Exec("UPDATE service_invites SET expires_at=now()"); err != nil {
+		t.Fatal(err)
+	}
+	input["code"] = invite.Code
+	guest.call("POST", "/api/register", input, nil, 400)
+	guest.call("POST", "/api/service-invites", map[string]string{}, &invite, 201)
+	results := make(chan error, 2)
+	for _, name := range []string{"RaceA", "RaceB"} {
+		go func(name string) {
+			_, _, err := svc.Register(context.Background(), name, "password123", invite.Code)
+			results <- err
+		}(name)
+	}
+	a, b := <-results, <-results
+	if !(a == nil && b == auth.ErrInvite || b == nil && a == auth.ErrInvite) {
+		t.Fatalf("race: %v %v", a, b)
+	}
 }

@@ -268,3 +268,7 @@ input[type='checkbox'] { width: 22px; min-height: 22px; accent-color: var(--bran
   .week-column .drag-grip { position: absolute; top: 4px; right: 4px; }
   .range-sticker .drag-grip { float: right; }
 }
+
+.service-invite { min-width: 0; }
+.auth-note .service-invite { margin-top: 24px; border-top: 1px solid currentColor; padding-top: 16px; }
+.service-invite .secret-code output { font: 15px monospace; }

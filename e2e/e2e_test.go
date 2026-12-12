@@ -66,9 +66,16 @@ func TestFamilyCalendarJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	click(t, page, "Регистрация")
+	code := "1234567890abcdef1234567890abcdef"
+	if _, err := database.DB().Exec("INSERT INTO service_invites(token_hash) VALUES ($1)", auth.TokenHash(code)); err != nil {
+		t.Fatal(err)
+	}
+	fillLabel(t, page, "Код регистрации", code)
 	fillLabel(t, page, "Имя", "Семья Тест")
 	fillLabel(t, page, "Пароль", "password123")
 	click(t, page, "Создать аккаунт")
+	click(t, page, "Создать код регистрации")
+	visible(t, page.Locator(".service-invite output"))
 	click(t, page, "Создать", true)
 	visible(t, page.Locator(".wordmark"))
 	click(t, page, "Добавить", true)

@@ -19,14 +19,15 @@ import (
 const sessionCookie = "hs_session"
 
 type Server struct {
-	attempts loginLimiter
-	auth     *auth.Service
-	calendar *calendar.Service
-	store    *store.Postgres
-	static   fs.FS
-	secure   bool
-	mux      *http.ServeMux
-	log      *slog.Logger
+	passwordSlots chan struct{}
+	attempts      loginLimiter
+	auth          *auth.Service
+	calendar      *calendar.Service
+	store         *store.Postgres
+	static        fs.FS
+	secure        bool
+	mux           *http.ServeMux
+	log           *slog.Logger
 }
 
 type contextKey string
@@ -34,13 +35,14 @@ type contextKey string
 const userKey contextKey = "user"
 
 func New(authService *auth.Service, calendarService *calendar.Service, database *store.Postgres, static fs.FS, secureCookie bool) http.Handler {
-	s := &Server{auth: authService, calendar: calendarService, store: database, static: static, secure: secureCookie, mux: http.NewServeMux(), log: slog.Default()}
+	s := &Server{passwordSlots: make(chan struct{}, 2), auth: authService, calendar: calendarService, store: database, static: static, secure: secureCookie, mux: http.NewServeMux(), log: slog.Default()}
 	s.routes()
 	return s.recoverMiddleware(s.mux)
 }
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /healthz", s.health)
+	s.mux.Handle("POST /api/service-invites", s.require(s.serviceInvite))
 	s.mux.Handle("POST /api/password", s.require(s.changePassword))
 	s.mux.Handle("GET /api/families/{familyID}/members", s.require(s.members))
 	s.mux.Handle("PATCH /api/families/{familyID}/members/{memberID}", s.require(s.changeMember))
@@ -123,7 +125,7 @@ func (s *Server) serviceError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnauthorized, err.Error())
 	case errors.Is(err, auth.ErrUsernameTaken):
 		writeError(w, http.StatusConflict, err.Error())
-	case errors.Is(err, auth.ErrInvalidUsername), errors.Is(err, auth.ErrWeakPassword), errors.Is(err, calendar.ErrValidation):
+	case errors.Is(err, auth.ErrInvite), errors.Is(err, auth.ErrInvalidUsername), errors.Is(err, auth.ErrWeakPassword), errors.Is(err, calendar.ErrValidation):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, calendar.ErrConflict):
 		writeError(w, http.StatusConflict, err.Error())

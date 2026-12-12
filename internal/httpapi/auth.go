@@ -12,11 +12,18 @@ type credentialsRequest struct {
 }
 
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
-	var request credentialsRequest
+	var request struct {
+		credentialsRequest
+		Code string `json:"code"`
+	}
 	if !decode(w, r, &request) {
 		return
 	}
-	user, token, err := s.auth.Register(r.Context(), request.Username, request.Password)
+	if !s.takeSlot(w) {
+		return
+	}
+	defer func() { <-s.passwordSlots }()
+	user, token, err := s.auth.Register(r.Context(), request.Username, request.Password, request.Code)
 	if err != nil {
 		s.serviceError(w, err)
 		return
@@ -30,6 +37,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &request) {
 		return
 	}
+	if !s.takeSlot(w) {
+		return
+	}
+	defer func() { <-s.passwordSlots }()
 	if !s.attempts.allow(request.Username) {
 		tooMany(w)
 		return
@@ -64,4 +75,29 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+func (s *Server) serviceInvite(w http.ResponseWriter, r *http.Request, u auth.User) {
+	var input struct{}
+	if !decode(w, r, &input) {
+		return
+	}
+	code, err := s.auth.Invite(r.Context(), u.ID)
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, map[string]string{"code": code})
+}
+
+// Bound concurrent Argon2 allocations across IPs and usernames.
+func (s *Server) takeSlot(w http.ResponseWriter) bool {
+	select {
+	case s.passwordSlots <- struct{}{}:
+		return true
+	default:
+		tooMany(w)
+		return false
+	}
 }

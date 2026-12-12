@@ -7,6 +7,7 @@ import { api, jsonOptions } from '../lib/api';
 import type { User } from '../lib/types';
 
 const schema = z.object({
+  code: z.string().trim().optional(),
   username: z.string().trim().min(2, 'Минимум 2 символа').max(40),
   password: z.string().min(8, 'Минимум 8 символов').max(128),
 });
@@ -15,7 +16,7 @@ type Fields = z.infer<typeof schema>;
 export function AuthScreen({ onLogin }: { onLogin: (user: User) => void }) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [error, setError] = useState('');
-  const { register, handleSubmit, formState } = useForm<Fields>({ resolver: zodResolver(schema) });
+  const { register, handleSubmit, formState } = useForm<Fields>({ shouldUnregister: true, resolver: zodResolver(schema) });
 
   const submit = handleSubmit(async (fields) => {
     setError('');
@@ -35,10 +36,13 @@ export function AuthScreen({ onLogin }: { onLogin: (user: User) => void }) {
         <h1 id="auth-title">Домашний холодильник</h1>
         <p className="auth-lead">Дела, события и напоминания — на стикерах, которые видит вся семья.</p>
         <div className="mode-switch" aria-label="Режим входа">
-          <button className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>Вход</button>
-          <button className={mode === 'register' ? 'active' : ''} onClick={() => setMode('register')}>Регистрация</button>
+          <button className={mode === 'login' ? 'active' : ''} onClick={() => { setError(''); setMode('login'); }}>Вход</button>
+          <button className={mode === 'register' ? 'active' : ''} onClick={() => { setError(''); setMode('register'); }}>Регистрация</button>
         </div>
         <form onSubmit={submit} className="line-form">
+          {mode === 'register' && <label>Код регистрации
+            <input autoComplete="off" spellCheck={false} required {...register('code')} />
+          </label>}
           <label>Имя
             <input autoComplete="username" autoFocus {...register('username')} />
           </label>
@@ -52,7 +56,7 @@ export function AuthScreen({ onLogin }: { onLogin: (user: User) => void }) {
             {formState.isSubmitting ? 'Подождите…' : mode === 'login' ? 'Войти' : 'Создать аккаунт'}
           </button>
         </form>
-        <p className="auth-hint">Без почты и подтверждений. После регистрации создайте семью или вступите по коду.</p>
+        <p className="auth-hint">Для регистрации попросите код у любого пользователя сервиса. Для вступления в семью нужен отдельный код.</p>
       </section>
     </main>
   );

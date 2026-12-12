@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ const (
 )
 
 var (
+	ErrInvite             = errors.New("нужен действующий код регистрации в сервисе")
 	ErrUsernameTaken      = errors.New("это имя уже занято")
 	ErrInvalidCredentials = errors.New("неверное имя или пароль")
 	ErrInvalidUsername    = errors.New("имя должно содержать от 2 до 40 символов")
@@ -31,7 +33,9 @@ type User struct {
 
 type Store interface {
 	ChangePassword(context.Context, int64, string, string, []byte) error
-	CreateUser(ctx context.Context, username, normalized, hash string) (User, error)
+	SaveServiceInvite(context.Context, int64, []byte) error
+	CheckServiceInvite(context.Context, []byte) error
+	CreateUser(ctx context.Context, username, normalized, hash string, invite []byte) (User, error)
 	UserByUsername(ctx context.Context, normalized string) (User, string, error)
 	CreateSession(ctx context.Context, userID int64, tokenHash []byte, expiresAt time.Time) error
 	UserBySession(ctx context.Context, tokenHash []byte, now time.Time) (User, error)
@@ -67,7 +71,16 @@ func ValidatePassword(password string) error {
 	return nil
 }
 
-func (s *Service) Register(ctx context.Context, username, password string) (User, string, error) {
+func (s *Service) Invite(ctx context.Context, userID int64) (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	code := hex.EncodeToString(b[:])
+	return code, s.store.SaveServiceInvite(ctx, userID, TokenHash(code))
+}
+
+func (s *Service) Register(ctx context.Context, username, password, code string) (User, string, error) {
 	display, err := NormalizeUsername(username)
 	if err != nil {
 		return User{}, "", err
@@ -75,11 +88,19 @@ func (s *Service) Register(ctx context.Context, username, password string) (User
 	if err := ValidatePassword(password); err != nil {
 		return User{}, "", err
 	}
+	code = strings.ToLower(strings.TrimSpace(code))
+	if len(code) != 32 {
+		return User{}, "", ErrInvite
+	}
+	invite := TokenHash(code)
+	if err := s.store.CheckServiceInvite(ctx, invite); err != nil {
+		return User{}, "", err
+	}
 	hash, err := HashPassword(password)
 	if err != nil {
 		return User{}, "", err
 	}
-	user, err := s.store.CreateUser(ctx, display, strings.ToLower(display), hash)
+	user, err := s.store.CreateUser(ctx, display, strings.ToLower(display), hash, invite)
 	if err != nil {
 		return User{}, "", err
 	}

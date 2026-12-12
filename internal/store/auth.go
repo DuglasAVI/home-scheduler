@@ -9,16 +9,49 @@ import (
 	"github.com/DuglasAVI/home-scheduler/internal/auth"
 )
 
-func (p *Postgres) CreateUser(ctx context.Context, username, normalized, hash string) (auth.User, error) {
+func (p *Postgres) SaveServiceInvite(ctx context.Context, userID int64, hash []byte) error {
+	_, err := p.db.ExecContext(ctx, `WITH expired AS (DELETE FROM service_invites WHERE expires_at<=now())
+ INSERT INTO service_invites(created_by,token_hash) VALUES ($1,$2)`, userID, hash)
+	return err
+}
+
+// Reject unknown codes before spending memory on Argon2.
+func (p *Postgres) CheckServiceInvite(ctx context.Context, hash []byte) error {
+	var ok bool
+	err := p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM service_invites WHERE token_hash=$1 AND expires_at>now())`, hash).Scan(&ok)
+	if err == nil && !ok {
+		return auth.ErrInvite
+	}
+	return err
+}
+
+func (p *Postgres) CreateUser(ctx context.Context, username, normalized, hash string, invite []byte) (auth.User, error) {
 	var user auth.User
-	err := p.db.QueryRowContext(ctx,
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return user, err
+	}
+	defer tx.Rollback()
+	// Consume only on successful insert, even if two registrations race.
+	var consumed int
+	err = tx.QueryRowContext(ctx, `DELETE FROM service_invites WHERE token_hash=$1 AND expires_at>now() RETURNING 1`, invite).Scan(&consumed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return user, auth.ErrInvite
+	}
+	if err != nil {
+		return user, err
+	}
+	err = tx.QueryRowContext(ctx,
 		`INSERT INTO users (username, username_normalized, pass_hash)
 		 VALUES ($1, $2, $3) RETURNING id, username`, username, normalized, hash).
 		Scan(&user.ID, &user.Username)
 	if isUniqueViolation(err) {
 		return auth.User{}, auth.ErrUsernameTaken
 	}
-	return user, err
+	if err != nil {
+		return user, err
+	}
+	return user, tx.Commit()
 }
 
 func (p *Postgres) UserByUsername(ctx context.Context, normalized string) (auth.User, string, error) {

@@ -66,6 +66,10 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, u auth.U
 	if !decode(w, r, &in) {
 		return
 	}
+	if !s.takeSlot(w) {
+		return
+	}
+	defer func() { <-s.passwordSlots }()
 	if !s.attempts.allow(u.Username) {
 		tooMany(w)
 		return

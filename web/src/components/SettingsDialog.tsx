@@ -1,3 +1,4 @@
+import { ServiceInvite } from './ServiceInvite';
 import { useEffect, useState } from 'react';
 import { api, jsonOptions } from '../lib/api';
 import type { Family, MemberCalendar, TelegramSettings } from '../lib/types';
@@ -67,11 +68,12 @@ export function SettingsDialog({ family, userId, calendars, onClose, onFamily }:
           </form>
         </section>
         <section>
-          <h3>Приглашения</h3>
-          <p>Создайте одноразовый код и отправьте его члену семьи. Он действует 7 дней.</p>
-          <button className="secondary-button" onClick={() => createInvite().catch(reason => setError(reason.message))}>Создать приглашение</button>
-          {invite && <div className="secret-code"><span>Код приглашения</span><output>{invite}</output></div>}
+          <h3>Пригласить в семью</h3>
+          <p>Для тех, у кого уже есть аккаунт. Одноразовый код семьи действует 7 дней.</p>
+          <button className="secondary-button" onClick={() => createInvite().catch(reason => setError(reason.message))}>Создать код семьи</button>
+          {invite && <div className="secret-code"><span>Код семьи</span><output>{invite}</output></div>}
         </section>
+        <ServiceInvite />
         <Management family={family} userId={userId} calendars={calendars} />
         <section className="telegram-settings">
           <h3>Telegram</h3>
