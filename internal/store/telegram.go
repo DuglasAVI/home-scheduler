@@ -86,11 +86,21 @@ func (p *Postgres) ConnectTelegramChat(ctx context.Context, code string, chatID 
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx,
-		`INSERT INTO telegram_chats (family_id, chat_id, title) VALUES ($1,$2,$3)
-		 ON CONFLICT (chat_id) DO UPDATE SET family_id=EXCLUDED.family_id, title=EXCLUDED.title, updated_at=now()`,
-		familyID, chatID, title); err != nil {
+	// Never transfer a chat or its queued publications to another family.
+	result, err := tx.ExecContext(ctx,
+		`INSERT INTO telegram_chats (family_id, chat_id, title, timezone)
+   SELECT id, $2, $3, timezone FROM families WHERE id=$1
+   ON CONFLICT (chat_id) DO UPDATE SET title=EXCLUDED.title, updated_at=now()
+   WHERE telegram_chats.family_id=EXCLUDED.family_id`, familyID, chatID, title)
+	if err != nil {
 		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return calendar.ErrConflict
 	}
 	if _, err = tx.ExecContext(ctx,
 		`UPDATE telegram_connect_codes SET used_at=now() WHERE code_hash=$1`, codeHash(code)); err != nil {
@@ -215,5 +225,32 @@ func (p *Postgres) SetWorkerState(ctx context.Context, key string, value int64) 
 	_, err := p.db.ExecContext(ctx,
 		`INSERT INTO worker_state (key,value,updated_at) VALUES ($1,$2,now())
 		 ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, key, strconv.FormatInt(value, 10))
+	return err
+}
+
+type TelegramBinding struct {
+	calendar.TelegramSettings
+	FamilyID   int64
+	FamilyName string
+}
+
+func (p *Postgres) TelegramBinding(ctx context.Context, chatID int64) (TelegramBinding, error) {
+	var b TelegramBinding
+	err := p.db.QueryRowContext(ctx, `SELECT c.id,c.chat_id,c.family_id,f.name,c.daily_enabled,c.daily_time,
+ c.weekly_enabled,c.weekly_time,c.timezone,c.skip_empty,c.include_personal
+ FROM telegram_chats c JOIN families f ON f.id=c.family_id WHERE c.chat_id=$1`, chatID).
+		Scan(&b.ID, &b.ChatID, &b.FamilyID, &b.FamilyName, &b.DailyEnabled, &b.DailyTime, &b.WeeklyEnabled, &b.WeeklyTime, &b.Timezone, &b.SkipEmpty, &b.IncludePersonal)
+	if errors.Is(err, sql.ErrNoRows) {
+		return b, calendar.ErrNotFound
+	}
+	return b, err
+}
+
+func (p *Postgres) DisconnectTelegramChat(ctx context.Context, chatID, bindingID int64) error {
+	var id int64
+	err := p.db.QueryRowContext(ctx, "DELETE FROM telegram_chats WHERE chat_id=$1 AND id=$2 RETURNING id", chatID, bindingID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return calendar.ErrNotFound
+	}
 	return err
 }

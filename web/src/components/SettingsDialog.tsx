@@ -71,9 +71,9 @@ export function SettingsDialog({ family, onClose, onFamily }: { family: Family; 
         <section className="telegram-settings">
           <h3>Telegram</h3>
           <ol className="connect-steps">
-            <li>Создайте бота через @BotFather и добавьте его в семейный чат.</li>
-            <li>Создайте здесь код и отправьте в чат команду <code>/connect КОД</code>.</li>
-            <li>После подключения включите ежедневные и еженедельные публикации.</li>
+            <li>Добавьте общего бота календаря в семейный чат.</li>
+            <li>Создайте код. Администратор группы должен отправить команду <code>/connect КОД</code>.</li>
+            <li>Проверьте привязку через /status и обновите список чатов. Для смены семьи используйте /disconnect.</li>
           </ol>
           <button className="secondary-button" onClick={() => createConnectCode().catch(reason => setError(reason.message))}>Создать код подключения</button>
           <button className="text-button refresh-chats" onClick={() => loadChats().catch(reason => setError(reason.message))}>Обновить список чатов</button>

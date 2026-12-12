@@ -16,6 +16,7 @@ type scheduledJob struct {
 }
 
 type fakeStore struct {
+	Store
 	chats []calendar.TelegramSettings
 	jobs  []scheduledJob
 }

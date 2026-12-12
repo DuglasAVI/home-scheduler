@@ -89,15 +89,31 @@ func (c *Client) call(ctx context.Context, method string, request, result any) e
 	return nil
 }
 
+type User struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+	IsBot    bool   `json:"is_bot"`
+}
+
+type Callback struct {
+	ID      string   `json:"id"`
+	From    User     `json:"from"`
+	Message *Message `json:"message"`
+	Data    string   `json:"data"`
+}
+
 type Update struct {
-	UpdateID int64    `json:"update_id"`
-	Message  *Message `json:"message,omitempty"`
+	Callback *Callback `json:"callback_query,omitempty"`
+	UpdateID int64     `json:"update_id"`
+	Message  *Message  `json:"message,omitempty"`
 }
 
 type Message struct {
-	ID   int64  `json:"message_id"`
-	Text string `json:"text"`
-	Chat Chat   `json:"chat"`
+	From       User   `json:"from"`
+	SenderChat *Chat  `json:"sender_chat,omitempty"`
+	ID         int64  `json:"message_id"`
+	Text       string `json:"text"`
+	Chat       Chat   `json:"chat"`
 }
 
 type Chat struct {
@@ -109,7 +125,7 @@ type Chat struct {
 func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error) {
 	var updates []Update
 	err := c.call(ctx, "getUpdates", map[string]any{
-		"offset": offset, "timeout": 25, "allowed_updates": []string{"message"},
+		"offset": offset, "timeout": 25, "allowed_updates": []string{"message", "callback_query"},
 	}, &updates)
 	return updates, err
 }
@@ -120,4 +136,28 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) (in
 		"chat_id": chatID, "text": text, "disable_web_page_preview": true,
 	}, &message)
 	return message.ID, err
+}
+
+func (c *Client) canManage(ctx context.Context, chat Chat, from User) (bool, error) {
+	if from.ID == 0 || from.IsBot {
+		return false, nil
+	}
+	if chat.Type == "private" {
+		return chat.ID == from.ID, nil
+	}
+	if chat.Type != "group" && chat.Type != "supergroup" {
+		return false, nil
+	}
+	var admins []struct {
+		User User `json:"user"`
+	}
+	if err := c.call(ctx, "getChatAdministrators", map[string]any{"chat_id": chat.ID}, &admins); err != nil {
+		return false, err
+	}
+	for _, a := range admins {
+		if a.User.ID == from.ID {
+			return true, nil
+		}
+	}
+	return false, nil
 }

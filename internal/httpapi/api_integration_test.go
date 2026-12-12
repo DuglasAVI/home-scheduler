@@ -308,3 +308,55 @@ func TestSharedMemberCalendarsAndRanges(t *testing.T) {
 		t.Fatal(result)
 	}
 }
+
+func TestTelegramBindingIsolation(t *testing.T) {
+	db, _ := testdb.New(t)
+	ctx := context.Background()
+	user, _, err := auth.NewService(db).Register(ctx, "chatowner", "password123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	family := func(name string) calendar.Family {
+		f, err := db.CreateFamily(ctx, user.ID, name, "Asia/Tokyo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	a, b := family("Дом"), family("Дача")
+	code := func(f calendar.Family) string {
+		c, err := db.CreateTelegramConnectCode(ctx, f.ID, user.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	if err := db.ConnectTelegramChat(ctx, code(a), -811, "A"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ConnectTelegramChat(ctx, code(b), -812, "B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ConnectTelegramChat(ctx, code(b), -811, "B"); err != calendar.ErrConflict {
+		t.Fatal(err)
+	}
+	original, err := db.TelegramBinding(ctx, -811)
+	if err != nil || original.FamilyID != a.ID || original.Timezone != "Asia/Tokyo" {
+		t.Fatal(original, err)
+	}
+	if err := db.DisconnectTelegramChat(ctx, -811, original.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ConnectTelegramChat(ctx, code(b), -811, "B"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DisconnectTelegramChat(ctx, -811, original.ID); err != calendar.ErrNotFound {
+		t.Fatal(err)
+	}
+	for _, chatID := range []int64{-811, -812} {
+		chat, err := db.TelegramBinding(ctx, chatID)
+		if err != nil || chat.FamilyID != b.ID || chat.DailyEnabled || chat.IncludePersonal {
+			t.Fatal(chat, err)
+		}
+	}
+}

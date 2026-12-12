@@ -25,6 +25,8 @@ func FormatPublication(entries []calendar.Entry, kind, localDate, publicURL stri
 	if kind == "weekly" {
 		end := date.AddDate(0, 0, 6)
 		fmt.Fprintf(&b, "Дела на неделю, %s — %s\n", humanDate(date), humanDate(end))
+	} else if kind == "tomorrow" {
+		fmt.Fprintf(&b, "Дела на завтра, %s, %s\n", humanDate(date), weekdays[int(date.Weekday())])
 	} else {
 		fmt.Fprintf(&b, "Дела на сегодня, %s, %s\n", humanDate(date), weekdays[int(date.Weekday())])
 	}

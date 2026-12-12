@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
@@ -12,6 +11,8 @@ import (
 )
 
 type Store interface {
+	TelegramBinding(context.Context, int64) (store.TelegramBinding, error)
+	DisconnectTelegramChat(context.Context, int64, int64) error
 	EnabledTelegramChats(ctx context.Context) ([]calendar.TelegramSettings, error)
 	CreatePublication(ctx context.Context, chatRowID int64, kind, localDate string) (bool, error)
 	ResetStaleSending(ctx context.Context) error
@@ -27,6 +28,8 @@ type Store interface {
 }
 
 type Worker struct {
+	username  string
+	pending   map[int64]disconnectRequest // accessed only by the polling loop
 	store     Store
 	client    *Client
 	publicURL string
@@ -35,7 +38,7 @@ type Worker struct {
 }
 
 func NewWorker(store Store, client *Client, publicURL string) *Worker {
-	return &Worker{store: store, client: client, publicURL: publicURL, log: slog.Default(), now: time.Now}
+	return &Worker{pending: make(map[int64]disconnectRequest), store: store, client: client, publicURL: publicURL, log: slog.Default(), now: time.Now}
 }
 
 // SetNow replaces the clock in deterministic integration tests.
@@ -121,18 +124,9 @@ func (w *Worker) process(ctx context.Context, job store.Publication) error {
 		date, _ := time.Parse("2006-01-02", from)
 		to = date.AddDate(0, 0, 6).Format("2006-01-02")
 	}
-	entries, err := w.store.ListEntries(ctx, job.FamilyID, from, to)
+	entries, err := w.scheduleEntries(ctx, job.FamilyID, from, to, job.IncludePersonal)
 	if err != nil {
 		return w.fail(ctx, job, err)
-	}
-	if !job.IncludePersonal {
-		shared := entries[:0]
-		for _, entry := range entries {
-			if entry.CalendarID == 0 {
-				shared = append(shared, entry)
-			}
-		}
-		entries = shared
 	}
 	text, err := FormatPublication(entries, job.Kind, job.LocalDate, w.publicURL)
 	if err != nil {
@@ -171,6 +165,18 @@ func (w *Worker) fail(ctx context.Context, job store.Publication, err error) err
 }
 
 func (w *Worker) pollLoop(ctx context.Context) {
+	for ctx.Err() == nil {
+		if err := w.setupCommands(ctx); err == nil {
+			break
+		} else {
+			w.log.Error("initialize Telegram commands", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(10 * time.Second):
+		}
+	}
 	offset, err := w.store.WorkerState(ctx, "telegram_update_offset")
 	if err != nil {
 		w.log.Error("read Telegram offset", "error", err)
@@ -195,25 +201,6 @@ func (w *Worker) pollLoop(ctx context.Context) {
 				w.log.Error("save Telegram offset", "error", err)
 			}
 		}
-	}
-}
-
-func (w *Worker) handleUpdate(ctx context.Context, update Update) {
-	if update.Message == nil {
-		return
-	}
-	fields := strings.Fields(update.Message.Text)
-	if len(fields) != 2 || (fields[0] != "/connect" && !strings.HasPrefix(fields[0], "/connect@")) {
-		return
-	}
-	chat := update.Message.Chat
-	err := w.store.ConnectTelegramChat(ctx, fields[1], chat.ID, chat.Title)
-	text := "Чат подключён. Настройте публикации в семейном календаре."
-	if err != nil {
-		text = "Код не найден, уже использован или истёк. Создайте новый код в веб-приложении."
-	}
-	if _, sendErr := w.client.SendMessage(ctx, chat.ID, text); sendErr != nil {
-		w.log.Error("confirm Telegram connection", "error", sendErr)
 	}
 }
 
