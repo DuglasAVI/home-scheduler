@@ -400,13 +400,3 @@ func (p *Postgres) CreateMemberCalendar(ctx context.Context, familyID, userID in
 	}
 	return c, err
 }
-
-func (p *Postgres) UpdateMemberCalendarColor(ctx context.Context, familyID, userID, calendarID int64, color string) error {
-	var id int64
-	err := p.db.QueryRowContext(ctx, `UPDATE member_calendars SET color=$4
- WHERE family_id=$1 AND owner_id=$2 AND id=$3 AND EXISTS(SELECT 1 FROM family_members WHERE family_id=$1 AND user_id=$2 AND NOT removed) RETURNING id`, familyID, userID, calendarID, color).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return calendar.ErrNotFound
-	}
-	return err
-}

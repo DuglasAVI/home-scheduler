@@ -211,24 +211,16 @@ func (s *Server) updateMemberCalendar(w http.ResponseWriter, r *http.Request, us
 		writeError(w, http.StatusBadRequest, "Некорректный календарь")
 		return
 	}
-	var input struct {
-		Color string `json:"color"`
-		Name  string `json:"name"`
-		State string `json:"state"`
-	}
+	var input calendar.CalendarPatch
 	if !decode(w, r, &input) {
 		return
 	}
-	if _, err := s.calendar.Family(r.Context(), familyID, user.ID); err != nil {
-		s.serviceError(w, err)
+	err := s.calendar.UpdateMemberCalendar(r.Context(), familyID, user.ID, calendarID, input)
+	if err == calendar.ErrValidation {
+		writeError(w, http.StatusBadRequest, "Проверьте цвет и название календаря. Название должно быть уникальным и содержать от 1 до 60 символов.")
 		return
 	}
-	if input.Name != "" || input.State != "" {
-		if err := s.store.ManageCalendar(r.Context(), familyID, user.ID, calendarID, input.Name, input.State); err != nil {
-			s.serviceError(w, err)
-			return
-		}
-	} else if err := s.calendar.UpdateMemberCalendarColor(r.Context(), familyID, user.ID, calendarID, input.Color); err != nil {
+	if err != nil {
 		s.serviceError(w, err)
 		return
 	}

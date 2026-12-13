@@ -41,18 +41,18 @@ export function useCalendars(userId?: number, familyId?: number, familyColor = '
     toggle(calendar.id, true);
     await client.invalidateQueries({ queryKey: key });
   }
-  async function recolor(id: number, color: string) {
-    await api(path + '/' + id, jsonOptions('PATCH', { color }));
+  async function updateCalendar(id: number, changes: { name?: string; color?: string }) {
+    await api(path + '/' + id, jsonOptions('PATCH', changes));
     await Promise.all([
       client.invalidateQueries({ queryKey: key }),
       client.invalidateQueries({ queryKey: ['entries', userId, familyId] }),
     ]);
   }
   const allCalendars = [{ ...shared, color: familyColor }, ...(query.data?.calendars ?? [])];
-  return { userId, recolor, allCalendars, calendars: allCalendars.filter(c => c.state === 'active'), hidden, toggle, create, error: query.isError };
+  return { userId, updateCalendar, allCalendars, calendars: allCalendars.filter(c => c.state === 'active'), hidden, toggle, create, error: query.isError };
 }
 
-export function CalendarFilters({ userId, recolor, calendars, hidden, toggle, create, error }: ReturnType<typeof useCalendars>) {
+export function CalendarFilters({ userId, updateCalendar, calendars, hidden, toggle, create, error }: ReturnType<typeof useCalendars>) {
   const [editing, setEditing] = useState<MemberCalendar | 'new' | null>(null);
   const [color, setColor] = useState('');
   function open(target: MemberCalendar | 'new') {
@@ -68,29 +68,38 @@ export function CalendarFilters({ userId, recolor, calendars, hidden, toggle, cr
         <input type="checkbox" checked={!hidden.includes(c.id)} onChange={event => toggle(c.id, event.target.checked)} />
         {calendarLabel(c)}
       </label>
-      {c.ownerId === userId && <button className="icon-button" title="Изменить цвет" aria-label={'Изменить цвет календаря ' + c.name}
+      {c.ownerId === userId && <button className="icon-button" title="Изменить название и цвет" aria-label={'Изменить календарь ' + c.name}
         onClick={() => open(c)}><Pencil size={16} /></button>}
     </div>)}
     <button className="text-button" onClick={() => open('new')}><Plus size={16}/>Личный календарь</button>
     {error && <span role="alert">Не удалось загрузить список календарей</span>}
-    {editing && <Dialog title={editing === 'new' ? 'Новый личный календарь' : 'Цвет календаря «' + editing.name + '»'} onClose={() => setEditing(null)}>
-      <p>{editing === 'new' ? 'Все участники этой семьи смогут видеть, добавлять и менять записи.' : 'Цвет изменится у всех карточек этого календаря для всей семьи.'}</p>
+    {editing && <Dialog title={editing === 'new' ? 'Новый личный календарь' : 'Изменить календарь «' + editing.name + '»'} onClose={() => setEditing(null)}>
+      <p>{editing === 'new' ? 'Все участники этой семьи смогут видеть, добавлять и менять записи.' : 'Название и цвет видны всей семье. Все записи сохранятся.'}</p>
       <form className="entry-form" onSubmit={async event => {
         event.preventDefault();
         const name = String(new FormData(event.currentTarget).get('name')).trim();
         setBusy(true);
         try {
           if (editing === 'new') await create(name, color);
-          else await recolor(editing.id, color);
+          else {
+            const changes = {
+              ...(name !== editing.name && { name }),
+              ...(color !== editing.color && { color }),
+            };
+            if (Object.keys(changes).length) await updateCalendar(editing.id, changes);
+          }
           setEditing(null);
         }
         catch (reason) { setMessage(reason instanceof Error ? reason.message : 'Не удалось сохранить календарь'); }
         finally { setBusy(false); }
       }}>
-        {editing === 'new' && <label>Название календаря<input name="name" autoFocus maxLength={60} required placeholder="Работа, занятия, поездки" /></label>}
+        <label>Название календаря
+          <input name="name" defaultValue={editing === 'new' ? '' : editing.name} autoFocus maxLength={60}
+            required pattern=".*\S.*" title="Введите название календаря" placeholder="Работа, занятия, поездки" />
+        </label>
         <CalendarColor label="Цвет карточек" value={color} onChange={setColor} />
         {message && <span role="alert" className="form-error">{message}</span>}
-        <button className="primary-button" disabled={busy}>{editing === 'new' ? 'Создать календарь' : 'Сохранить цвет'}</button>
+        <button className="primary-button" disabled={busy}>{editing === 'new' ? 'Создать календарь' : 'Сохранить изменения'}</button>
       </form>
     </Dialog>}
   </section>;

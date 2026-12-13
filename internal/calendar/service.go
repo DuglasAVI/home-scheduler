@@ -8,7 +8,7 @@ import (
 )
 
 type Store interface {
-	UpdateMemberCalendarColor(ctx context.Context, familyID, userID, calendarID int64, color string) error
+	UpdateMemberCalendar(ctx context.Context, familyID, userID, calendarID int64, patch CalendarPatch) error
 	MemberCalendars(ctx context.Context, familyID int64) ([]MemberCalendar, error)
 	CreateMemberCalendar(ctx context.Context, familyID, userID int64, name, color string) (MemberCalendar, error)
 	FamiliesByUser(ctx context.Context, userID int64) ([]Family, error)
@@ -149,9 +149,6 @@ func (s *Service) MemberCalendars(ctx context.Context, familyID, userID int64) (
 }
 
 func (s *Service) CreateMemberCalendar(ctx context.Context, familyID, userID int64, name, color string) (MemberCalendar, error) {
-	if _, err := s.Family(ctx, familyID, userID); err != nil {
-		return MemberCalendar{}, err
-	}
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > 60 {
 		return MemberCalendar{}, ErrValidation
@@ -162,12 +159,72 @@ func (s *Service) CreateMemberCalendar(ctx context.Context, familyID, userID int
 	if !colorPattern.MatchString(color) {
 		return MemberCalendar{}, ErrValidation
 	}
+	if err := s.checkCalendarName(ctx, familyID, userID, 0, name); err != nil {
+		return MemberCalendar{}, err
+	}
 	return s.store.CreateMemberCalendar(ctx, familyID, userID, name, color)
 }
 
-func (s *Service) UpdateMemberCalendarColor(ctx context.Context, familyID, userID, calendarID int64, color string) error {
-	if !colorPattern.MatchString(color) {
+// PostgreSQL lower() can leave Cyrillic unchanged under the C locale.
+func (s *Service) checkCalendarName(ctx context.Context, familyID, userID, calendarID int64, name string) error {
+	family, err := s.Family(ctx, familyID, userID)
+	if err != nil {
+		return err
+	}
+	calendars, err := s.store.MemberCalendars(ctx, familyID)
+	if err != nil {
+		return err
+	}
+	owner := userID
+	if calendarID != 0 {
+		owner = 0
+		for _, c := range calendars {
+			if c.ID == calendarID {
+				owner = c.OwnerID
+				break
+			}
+		}
+		if owner == 0 || (owner != userID && family.Role != "owner") {
+			return ErrNotFound
+		}
+	}
+	for _, c := range calendars {
+		if c.OwnerID == owner && c.ID != calendarID && strings.EqualFold(name, c.Name) {
+			return ErrValidation
+		}
+	}
+	return nil
+}
+
+type CalendarPatch struct {
+	Name  *string `json:"name"`
+	Color *string `json:"color"`
+	State *string `json:"state"`
+}
+
+func (s *Service) UpdateMemberCalendar(ctx context.Context, familyID, userID, calendarID int64, patch CalendarPatch) error {
+	if patch == (CalendarPatch{}) {
 		return ErrValidation
 	}
-	return s.store.UpdateMemberCalendarColor(ctx, familyID, userID, calendarID, color)
+	if patch.Name != nil {
+		name := strings.TrimSpace(*patch.Name)
+		if name == "" || utf8.RuneCountInString(name) > 60 {
+			return ErrValidation
+		}
+		if err := s.checkCalendarName(ctx, familyID, userID, calendarID, name); err != nil {
+			return err
+		}
+		patch.Name = &name
+	}
+	if patch.Color != nil && !colorPattern.MatchString(*patch.Color) {
+		return ErrValidation
+	}
+	if patch.State != nil {
+		switch *patch.State {
+		case "active", "archived", "deleted":
+		default:
+			return ErrValidation
+		}
+	}
+	return s.store.UpdateMemberCalendar(ctx, familyID, userID, calendarID, patch)
 }

@@ -141,14 +141,15 @@ func (p *Postgres) ChangeMember(ctx context.Context, family, actor, target int64
 	return tx.Commit()
 }
 
-func (p *Postgres) ManageCalendar(ctx context.Context, family, user, id int64, name, state string) error {
-	name = strings.TrimSpace(name)
-	if state != "" && state != "active" && state != "archived" && state != "deleted" || name == "" && state == "" || len([]rune(name)) > 60 {
-		return calendar.ErrValidation
-	}
+// Family owners may manage names and state. Only the calendar creator may change its color.
+func (p *Postgres) UpdateMemberCalendar(ctx context.Context, family, user, id int64, patch calendar.CalendarPatch) error {
 	var found int64
-	err := p.db.QueryRowContext(ctx, `UPDATE member_calendars SET name=COALESCE(NULLIF($4,''),name),state=COALESCE(NULLIF($5,''),state)
- WHERE family_id=$1 AND id=$2 AND (owner_id=$3 OR EXISTS(SELECT 1 FROM family_members WHERE family_id=$1 AND user_id=$3 AND role='owner' AND NOT removed)) RETURNING id`, family, id, user, name, state).Scan(&found)
+	err := p.db.QueryRowContext(ctx, `UPDATE member_calendars c
+ SET name=COALESCE($4,c.name), state=COALESCE($5,c.state), color=COALESCE($6,c.color)
+ FROM family_members m
+ WHERE c.family_id=$1 AND c.id=$2 AND m.family_id=c.family_id AND m.user_id=$3 AND NOT m.removed
+ AND (c.owner_id=m.user_id OR (m.role='owner' AND $6::text IS NULL))
+ RETURNING c.id`, family, id, user, patch.Name, patch.State, patch.Color).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return calendar.ErrNotFound
 	}

@@ -300,6 +300,23 @@ func TestSharedMemberCalendarsAndRanges(t *testing.T) {
 	b.call("PATCH", colorPath, map[string]string{"color": "#ffcedb"}, nil, 404)
 	a.call("PATCH", colorPath, map[string]string{"color": "invalid"}, nil, 400)
 	a.call("PATCH", colorPath, map[string]string{"color": "#ffcedb"}, nil, 200)
+	b.call("PATCH", colorPath, map[string]string{"name": "Чужой"}, nil, 404)
+	for _, bad := range []string{"", "  ", strings.Repeat("я", 61), "Работа", "работа"} {
+		a.call("PATCH", colorPath, map[string]string{"name": bad, "color": "#fffcc4"}, nil, 400)
+	}
+	a.call("PATCH", colorPath, map[string]string{"name": "  Проекты  "}, nil, 200)
+	b.call("GET", base+"/calendars", nil, &list, 200)
+	var renamed calendar.MemberCalendar
+	for _, c := range list.Calendars {
+		if c.ID == input.CalendarID {
+			renamed = c
+		}
+	}
+	if renamed.Name != "Проекты" || renamed.Color != "#ffcedb" || renamed.State != "active" {
+		t.Fatal(renamed)
+	}
+	a.call("PATCH", colorPath, map[string]string{"state": "archived"}, nil, 200)
+	a.call("PATCH", colorPath, map[string]string{"state": "active"}, nil, 200)
 	a.call("PATCH", base, map[string]string{"name": family.Name, "timezone": family.Timezone, "background": family.Background, "color": "#d9d1ef"}, nil, 200)
 	for _, day := range []string{"2026-12-30", "2027-01-01", "2027-01-03", "2027-01-04"} {
 		var got struct{ Entries []calendar.Entry }
