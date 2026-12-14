@@ -242,7 +242,7 @@ func preview(in calendar.EntryInput, l store.DictationLink, name string) string 
 	var b strings.Builder
 	fmt.Fprintf(&b, "📅 %s", in.Title)
 	if in.Notes != "" {
-		fmt.Fprintf(&b, "\n%s", in.Notes)
+		fmt.Fprintf(&b, "\n📝 Заметки: %s", in.Notes)
 	}
 	fmt.Fprintf(&b, "\n\nСемья: %s\nКалендарь: %s\n%s", l.Family, name, in.EntryDate)
 	if in.EndDate != in.EntryDate {
@@ -273,6 +273,12 @@ func preview(in calendar.EntryInput, l store.DictationLink, name string) string 
 		}
 		if in.StartTime == "" {
 			b.WriteString(" (от 09:00)")
+		}
+		if loc, err := time.LoadLocation(l.Zone); err == nil {
+			event := calendar.Entry{EntryDate: in.EntryDate, StartTime: in.StartTime, Schedule: in.Schedule}
+			if _, due, err := reminderTime(event, loc); err == nil {
+				fmt.Fprintf(&b, "\n🔔 %s", due.Format("02.01.2006 в 15:04"))
+			}
 		}
 		b.WriteString("\nДоставка зависит от настроек семейного чата.")
 	}

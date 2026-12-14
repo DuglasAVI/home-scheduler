@@ -73,7 +73,13 @@ func TestDictation(t *testing.T) {
 				t.Error(err)
 			}
 			if len(body.Markup.Keys) > 0 {
-				if !strings.Contains(body.Text, "Работа") || !strings.Contains(body.Text, "60 мин.") {
+				if strings.Contains(body.Text, "груминг") {
+					for _, part := range []string{"Заметки: Записать на вторник", "16.12.2026 в 08:00", "Календарь: Семейный"} {
+						if !strings.Contains(body.Text, part) {
+							t.Error("missing", part, body.Text)
+						}
+					}
+				} else if !strings.Contains(body.Text, "Работа") || !strings.Contains(body.Text, "60 мин.") {
 					t.Error(body.Text)
 				}
 				tokenCh <- body.Markup.Keys[0][0].Data
@@ -96,6 +102,13 @@ func TestDictation(t *testing.T) {
 			}
 			body = `{"result":"Созвон завтра в пять в календарь Работа"}`
 		case "ai.api.cloud.yandex.net":
+			if strings.Contains(string(data), "груминг") {
+				if !strings.Contains(string(data), "2026-12-16 записать собаку на груминг напомни за час") || strings.Contains(string(data), "вторник") {
+					t.Error("notes leaked into scheduling")
+				}
+				body = `{"choices":[{"message":{"content":"{\"title\":\"Записать собаку на груминг\",\"entryDate\":\"2026-12-16\"}"}}],"usage":{"prompt_tokens":450,"completion_tokens":60}}`
+				break
+			}
 			if !strings.Contains(string(data), "Созвон завтра") || !strings.Contains(string(data), "Работа") {
 				t.Error("bad AI input")
 			}
@@ -153,6 +166,20 @@ func TestDictation(t *testing.T) {
 	if err = db.ReserveAI(ctx, tg, 2, 12); !errors.Is(err, store.ErrDuplicate) {
 		t.Fatal("duplicate", err)
 	}
+	worker.SetNow(func() time.Time { return time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC) })
+	m.ID = 4
+	m.Text = "Поставь напоминание на среду, записать собаку на груминг. В заметку добавь что на вторник, напомни за час"
+	worker.handleUpdate(ctx, Update{Message: &m})
+	select {
+	case cb.Data = <-tokenCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no grooming draft")
+	}
+	worker.handleUpdate(ctx, Update{Callback: cb})
+	grooming, err := db.ListEntries(ctx, family.ID, "2026-12-15", "2026-12-16")
+	if err != nil || len(grooming) != 1 || grooming[0].EntryDate != "2026-12-16" || grooming[0].Notes != "Записать на вторник" || grooming[0].RemindMinutes == nil || *grooming[0].RemindMinutes != 60 || grooming[0].StartTime != "" || grooming[0].CalendarID != 0 {
+		t.Fatal(grooming, err)
+	}
 	for _, action := range []string{"cancel", "expiry", "unlink"} {
 		token, err = db.SaveDraft(ctx, l.ID, calendar.EntryInput{Title: "Extra", EntryDate: "2027-01-05"})
 		if err != nil {
@@ -173,7 +200,7 @@ func TestDictation(t *testing.T) {
 			t.Fatal(action, err)
 		}
 	}
-	for i := int64(10); i < 14; i++ {
+	for i := int64(10); i < 13; i++ {
 		if err = db.ReserveAI(ctx, tg, i, 0); err != nil {
 			t.Fatal(err)
 		}
