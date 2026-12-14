@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, ArchiveRestore, ArrowLeftRight, Check, Circle, House, Pencil, Plus, ShoppingBasket, Star, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeftRight, Check, Circle, House, Pencil, Plus, Star, X } from 'lucide-react';
 import { api, jsonOptions } from '../lib/api';
 import './shopping.css';
 
@@ -70,73 +70,61 @@ export function HomeSettings(props: Props) {
 
 export function Shopping(props: Props) {
   const { homes, change, feedback } = useHomes(props);
-  const key = 'shopping:' + props.userId + ':' + props.familyId;
-  const [selected, setSelected] = useState(() => localStorage.getItem(key) ?? '');
   const [planned, setPlanned] = useState(false);
+  // The API orders the main home first, then the remaining homes by creation.
+  const active = homes.filter(home => !home.archived);
+  const count = (later: boolean) => active.reduce((n, h) => n + h.items.filter(i => i.planned === later).length, 0);
+  return <main className="shopping-board">
+    {feedback}
+    <div className="shop-tabs">
+      {[false, true].map(later => <button key={String(later)} aria-pressed={planned === later} disabled={change.isPending}
+        onClick={() => setPlanned(later)}>{later ? 'Запланированные' : 'Ближайшие'} <b>{count(later)}</b></button>)}
+    </div>
+    {active.map(home => <HomeList key={home.id + ':' + planned} home={home} planned={planned} change={change} />)}
+    {count(planned) > 0 && <small>Купили товар? Нажмите на кружок, чтобы сразу удалить его. Стрелки переносят товар в другой список.</small>}
+  </main>;
+}
+
+function HomeList({ home, planned, change }: {
+  home: Home;
+  planned: boolean;
+  change: ReturnType<typeof useHomes>['change'];
+}) {
+  const items = home.items.filter(item => item.planned === planned);
   const [editing, setEditing] = useState<Item>();
   const field = useRef<HTMLInputElement>(null);
   const [title, setTitle] = useState('');
-  const active = homes.filter(h => !h.archived);
-  const all = selected === 'all' && active.length > 1;
-  const current = active.find(h => String(h.id) === selected) ?? active.find(h => h.main);
-  const groups = all ? active : current ? [current] : [];
-  const count = (later: boolean) => groups.reduce((n, h) => n + h.items.filter(i => i.planned === later).length, 0);
   const reset = () => { setEditing(undefined); setTitle(''); };
-  const submit = (home: Home) => {
+  const submit = () => {
     const path = '/' + home.id + '/items';
     if (!title.trim() || change.isPending) return;
     change.mutate(editing
       ? { method: 'PUT', path: path + '/' + editing.id, data: { title, planned, version: editing.version } }
       : { method: 'POST', path, data: { title, planned } }, { onSuccess: reset });
   };
-  return <main className="shopping-board">
-    {feedback}
-    {current && <>
-      <div className="shop-tools">
-        <div className="shop-house"><House size={21}/>
-          {active.length === 1 ? <strong>{current.name}</strong> :
-            <select aria-label="Дом для покупок" disabled={change.isPending} value={all ? 'all' : String(current.id)}
-              onChange={event => { setSelected(event.target.value); localStorage.setItem(key, event.target.value); reset(); }}>
-              {active.map(h => <option key={h.id} value={h.id}>{h.name}{h.main ? ' · основной' : ''}</option>)}
-              <option value="all">Все дома</option>
-            </select>}
-        </div>
-        <div className="shop-tabs">
-          {[false, true].map(later => <button key={String(later)} aria-pressed={planned === later} disabled={change.isPending}
-            onClick={() => { setPlanned(later); reset(); }}>{later ? 'Запланированные' : 'Ближайшие'} <b>{count(later)}</b></button>)}
-        </div>
-      </div>
-      {!all && <form className="shop-add" onSubmit={event => { event.preventDefault(); submit(current); }}>
-        <input ref={field} aria-label="Название покупки" maxLength={160} required autoComplete="off" readOnly={change.isPending}
-          placeholder={editing ? 'Изменить покупку' : planned ? 'Например, диван' : 'Что купить?'} value={title} onChange={event => setTitle(event.target.value)}/>
-        <button className="primary-button" disabled={change.isPending || !title.trim()} aria-label={editing ? 'Сохранить покупку' : 'Добавить покупку'}>
-          {editing ? <Check/> : <Plus/>}<span>{editing ? 'Сохранить' : 'Добавить'}</span>
-        </button>
-        {editing && <button type="button" className="icon-button" title="Отмена" onClick={reset}><X/></button>}
-      </form>}
-      {all && <p>Чтобы добавить покупку, выберите дом.</p>}
-      {groups.map(home => {
-        const items = home.items.filter(item => item.planned === planned);
-        if (!items.length && all) return null;
-        return <section key={home.id}>
-          {all && <h2>{home.name}</h2>}
-          {items.map(item => {
-            const path = '/' + home.id + '/items/' + item.id;
-            const move = planned ? 'В ближайшие' : 'В запланированные';
-            return <div className="shop-row" key={item.id}>
-              <button className="icon-button buy" disabled={change.isPending || !!editing} aria-label={'Куплено ' + item.title} title="Куплено · удалить"
-                onClick={() => change.mutate({ method: 'DELETE', path: path + '/' + item.version })}><Circle size={23}/></button>
-              <span>{item.title}<small>{item.author}</small></span>
-              {!all && <button className="icon-button" title={'Изменить ' + item.title} disabled={change.isPending}
-                onClick={() => { setEditing(item); setTitle(item.title); field.current?.focus(); }}><Pencil size={17}/></button>}
-              <button className="icon-button" title={move + ' · ' + item.title} disabled={change.isPending || !!editing}
-                onClick={() => change.mutate({ method: 'PUT', path, data: { title: item.title, planned: !planned, version: item.version } })}><ArrowLeftRight size={19}/></button>
-            </div>;
-          })}
-        </section>;
-      })}
-      {!count(planned) ? <div className="shop-empty"><ShoppingBasket size={38}/><strong>{planned ? 'Пока ничего не запланировано' : 'Список пока пуст'}</strong></div>
-        : <small>Купили товар? Нажмите на кружок, чтобы сразу удалить его. Стрелки переносят товар в другой список.</small>}
-    </>}
-  </main>;
+  return <section className="home-list" aria-label={home.name}>
+    <h2 className="shop-house"><House size={21}/>{home.name}{home.main && <small>Основной</small>}</h2>
+    <form className="shop-add" onSubmit={event => { event.preventDefault(); submit(); }}>
+      <input ref={field} aria-label="Название покупки" maxLength={160} required autoComplete="off" readOnly={change.isPending}
+        placeholder={editing ? 'Изменить покупку' : planned ? 'Например, диван' : 'Что купить?'} value={title} onChange={event => setTitle(event.target.value)}/>
+      <button className="primary-button" disabled={change.isPending || !title.trim()} aria-label={editing ? 'Сохранить покупку' : 'Добавить покупку'}>
+        {editing ? <Check/> : <Plus/>}<span>{editing ? 'Сохранить' : 'Добавить'}</span>
+      </button>
+      {editing && <button type="button" className="icon-button" title="Отмена" onClick={reset}><X/></button>}
+    </form>
+    {items.map(item => {
+      const path = '/' + home.id + '/items/' + item.id;
+      const move = planned ? 'В ближайшие' : 'В запланированные';
+      return <div className="shop-row" key={item.id}>
+        <button className="icon-button buy" disabled={change.isPending || !!editing} aria-label={'Куплено ' + item.title} title="Куплено · удалить"
+          onClick={() => change.mutate({ method: 'DELETE', path: path + '/' + item.version })}><Circle size={23}/></button>
+        <span>{item.title}<small>{item.author}</small></span>
+        <button className="icon-button" title={'Изменить ' + item.title} disabled={change.isPending}
+          onClick={() => { setEditing(item); setTitle(item.title); field.current?.focus(); }}><Pencil size={17}/></button>
+        <button className="icon-button" title={move + ' · ' + item.title} disabled={change.isPending || !!editing}
+          onClick={() => change.mutate({ method: 'PUT', path, data: { title: item.title, planned: !planned, version: item.version } })}><ArrowLeftRight size={19}/></button>
+      </div>;
+    })}
+    {!items.length && <small className="shop-empty">{planned ? 'Пока ничего не запланировано' : 'Список пока пуст'}</small>}
+  </section>;
 }

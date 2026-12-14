@@ -230,7 +230,16 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	visible(t, page.Locator(".secret-code output").Last())
 	click(t, page, "Закрыть")
 	click(t, page, "Покупки", true)
-	visible(t, page.Locator(".shop-add"))
+	houses := page.Locator(".home-list")
+	first, second := houses.Nth(0), houses.Nth(1)
+	visible(t, first.Locator("h2:has-text('Дача')"))
+	visible(t, second.Locator("h2:has-text('Дом')"))
+	if n, err := page.Locator(".shopping-board select").Count(); err != nil || n != 0 {
+		t.Fatal("unexpected home selector", n, err)
+	}
+	if ok, err := page.Evaluate(`()=>{const [a,b]=document.querySelectorAll('.home-list');return b.getBoundingClientRect().top>=a.getBoundingClientRect().bottom && [...document.querySelectorAll('.shop-add button')].every(el=>el.disabled && getComputedStyle(el).cursor==='default')}`); err != nil || ok != true {
+		t.Fatal("home layout or disabled cursor", err)
+	}
 	for _, width := range []int{1440, 375, 320} {
 		if err := page.SetViewportSize(width, 812); err != nil {
 			t.Fatal(err)
@@ -239,16 +248,37 @@ func TestFamilyCalendarJourney(t *testing.T) {
 			t.Fatal("shopping overflow", width, err)
 		}
 	}
-	fillLabel(t, page, "Название покупки", "Хлеб")
-	click(t, page, "Добавить покупку", true)
-	visible(t, page.Locator(".shop-row:has-text('Хлеб')"))
+	input := first.Locator(".shop-add input")
+	if err := input.Fill("Хлеб"); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Locator(".shop-add input").Fill("Кофе"); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Locator(".shop-add button").Click(); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, second.Locator(".shop-row:has-text('Кофе')"))
+	if val, err := input.InputValue(); err != nil || val != "Хлеб" {
+		t.Fatal("lost draft", val, err)
+	}
+	if err := first.Locator(".shop-add button").Click(); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, first.Locator(".shop-row:has-text('Хлеб')"))
 	click(t, page, "В запланированные · Хлеб", true)
-	visible(t, page.Locator(".shop-empty"))
-	click(t, page, "Запланированные")
-	visible(t, page.Locator(".shop-row:has-text('Хлеб')"))
+	visible(t, first.Locator(".shop-empty"))
+	visible(t, second.Locator(".shop-row:has-text('Кофе')"))
+	click(t, page, "Запланированные 1", true)
+	visible(t, first.Locator(".shop-row:has-text('Хлеб')"))
+	visible(t, second.Locator(".shop-empty"))
 	screenshot(t, page, "shopping.png")
 	click(t, page, "Куплено Хлеб", true)
-	visible(t, page.Locator(".shop-empty"))
+	visible(t, first.Locator(".shop-empty"))
+	click(t, page, "Ближайшие 1", true)
+	visible(t, second.Locator(".shop-row:has-text('Кофе')"))
+	click(t, page, "Куплено Кофе", true)
+	visible(t, second.Locator(".shop-empty"))
 	click(t, page, "Неделя", true)
 	if err := page.SetViewportSize(1440, 1000); err != nil {
 		t.Fatal(err)
