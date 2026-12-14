@@ -94,7 +94,7 @@ func TestDictation(t *testing.T) {
 			if string(data) != "OggSmock" {
 				t.Error("voice data")
 			}
-			body = `{"result":"Созвон завтра в пять"}`
+			body = `{"result":"Созвон завтра в пять в календарь Работа"}`
 		case "ai.api.cloud.yandex.net":
 			if !strings.Contains(string(data), "Созвон завтра") || !strings.Contains(string(data), "Работа") {
 				t.Error("bad AI input")
