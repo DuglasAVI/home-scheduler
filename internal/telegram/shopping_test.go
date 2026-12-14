@@ -108,3 +108,35 @@ func TestSpokenCategories(t *testing.T) {
 		}
 	}
 }
+
+func TestOccasionPurchases(t *testing.T) {
+	homes := []store.Home{{ID: 1, Name: "Город", Main: true}, {ID: 2, Name: "Дача"}}
+	cats := []store.ShoppingCategory{{ID: 7, Name: "Новый год"}, {ID: 8, Name: "Приезд гостей"}, {ID: 9, Name: "Приезд"}}
+	for _, tc := range []struct {
+		text      string
+		cat, home int64
+	}{
+		{"запланируй пукупку на новй год ананасы и шампанское", 7, 1},
+		{"Запланируй покупку на Новый год: ананасы и шампанское.", 7, 1},
+		{"Запланируй покупки на новый год, ананасы и шампанское в город", 7, 1},
+		{"Купить ананасы и шампанское на Новый год", 7, 1},
+		{"Купи на приезд гостей ананасы и шампанское на дачу", 8, 2},
+	} {
+		if !buyCommand.MatchString(tc.text) {
+			t.Errorf("sent to calendar: %s", tc.text)
+			continue
+		}
+		d, _, fallback, msg := shoppingDraft(tc.text, homes, cats)
+		if msg != "" || fallback || d.Planned || d.CategoryID != tc.cat || d.HomeID != tc.home || strings.Join(d.Titles, "|") != "ананасы|шампанское" {
+			t.Error(tc, d, msg, fallback)
+		}
+	}
+	d, list, fallback, msg := shoppingDraft("запланируй покупку на новый год ананасы и шампанское", homes, nil)
+	if msg != "" || !fallback || list != "Ближайшие" || d.Planned || strings.Join(d.Titles, "|") != "ананасы|шампанское" {
+		t.Error(d, list, fallback, msg)
+	}
+	d, _, _, msg = shoppingDraft("запланируй покупку чехла на диван", homes, cats)
+	if msg != "" || !d.Planned || strings.Join(d.Titles, "|") != "чехла на диван" {
+		t.Error(d, msg)
+	}
+}

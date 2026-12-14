@@ -14,7 +14,7 @@ import (
 var (
 	buyCommand = regexp.MustCompile(`(?i)^(?:пожалуйста[\s,]+)?(?:мне\s+|нам\s+)?(?:` +
 		`(?:(?:надо|нужно|необходимо|хочу|хотим)(?:\s+будет)?\s+)?купить|купи(?:те)?|давай(?:те)?\s+купим|` +
-		`добавь (?:в (?:список )?покупок|в покупки)|(?:(?:надо|нужно|необходимо)\s+)?запланир(?:уй(?:те)?|овать)\s+покупку)(?:[\s,:.!?—-]+|$)(?:пожалуйста(?:[\s,]+|$))?`)
+		`добавь (?:в (?:список )?покупок|в покупки)|(?:(?:надо|нужно|необходимо)\s+)?запланир(?:уй(?:те)?|овать)[\s,]+п[оу]купк[уи])(?:[\s,:.!?—-]+|$)(?:пожалуйста(?:[\s,]+|$))?`)
 	products = regexp.MustCompile(`(?i)(?:[,;\n]+\s*(?:и\s+)?|\s+и\s+)`)
 	decimal  = regexp.MustCompile(`([0-9]),([0-9])`)
 	homeHint = regexp.MustCompile(`(?:^| )(?:для дома |в дом |дом |на дачу|для дачи|в квартиру|для квартиры|на участок|на даче|в квартире|на дом)`)
@@ -160,6 +160,45 @@ func categoryKey(s string) string {
 	return strings.ReplaceAll(strings.ToLower(strings.Join(strings.Fields(strings.Trim(s, " «»\".,:;!?")), " ")), "ё", "е")
 }
 
+// Match an occasion only at the edges of the product list. An arbitrary
+// "на ..." can be part of a product, so don't guess its word boundaries.
+func occasion(body string, homes []store.Home, categories []store.ShoppingCategory) (string, string) {
+	words := strings.Fields(body)
+	best := 0
+	label, rest := "", body
+	match := func(name, spoken string) {
+		phrase := "на " + categoryKey(spoken)
+		n := len(strings.Fields(phrase))
+		if n <= best || n > len(words) {
+			return
+		}
+		var items []string
+		switch {
+		case categoryKey(strings.Join(words[:n], " ")) == phrase:
+			items = words[n:]
+		case categoryKey(strings.Join(words[len(words)-n:], " ")) == phrase:
+			items = words[:len(words)-n]
+		default:
+			return
+		}
+		for _, h := range homes {
+			for _, form := range homeForms(categoryKey(h.Name)) {
+				if phrase == form {
+					return
+				}
+			}
+		}
+		best, label, rest = n, name, strings.Trim(strings.Join(items, " "), " ,.:;!?—-")
+	}
+	for _, c := range categories {
+		match(c.Name, c.Name)
+	}
+	// This common occasion has a known boundary even when the list is missing.
+	match("Новый год", "новый год")
+	match("Новый год", "новй год")
+	return rest, label
+}
+
 func shoppingDraft(text string, homes []store.Home, categories []store.ShoppingCategory) (store.ShoppingDraft, string, bool, string) {
 	// Separate a trailing category before parsing the house and the products.
 	// Both "на дачу в категорию X" and "в категорию X на дачу" work.
@@ -194,9 +233,16 @@ func shoppingDraft(text string, homes []store.Home, categories []store.ShoppingC
 			}
 		}
 	}
+	if idx == nil {
+		body, occasionName := occasion(text[start:], homes, categories)
+		if occasionName != "" {
+			label = occasionName
+			text = text[:start] + body
+		}
+	}
 	d, msg := purchaseDraft(text, homes)
 	list := "Ближайшие"
-	if idx == nil {
+	if idx == nil && label == "" {
 		if d.Planned {
 			list = "Запланированные"
 		}
