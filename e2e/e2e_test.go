@@ -197,7 +197,7 @@ func TestFamilyCalendarJourney(t *testing.T) {
 		}
 	}
 	click(t, page, "День", true)
-	visible(t, page.Locator(".day-board .sticker-author:has-text('Семья Тест')"))
+	visible(t, page.Locator(".day-board .sticker:has-text('Купить молоко и хлеб') .sticker-author:has-text('Семья Тест')"))
 	click(t, page, "Неделя", true)
 	if err := page.SetViewportSize(375, 812); err != nil {
 		t.Fatal(err)
@@ -217,6 +217,10 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	click(t, page, "Сохранить оформление", true)
 	checkColor(t, page, ".sticker", "rgb(255, 206, 219)")
 	checkColor(t, page, ".range-sticker", "rgb(217, 209, 239)")
+	click(t, page, "Подключить диктовку", true)
+	visible(t, page.Locator(".secret-code output:has-text('/link ')"))
+	click(t, page, "Отозвать код", true)
+	visible(t, page.GetByText("Подключить диктовку", playwright.PageGetByTextOptions{Exact: playwright.Bool(true)}))
 	click(t, page, "Создать код подключения")
 	visible(t, page.Locator(".secret-code output").Last())
 	click(t, page, "Закрыть")

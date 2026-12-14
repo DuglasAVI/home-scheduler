@@ -1,0 +1,34 @@
+#!/usr/bin/python3 -I
+"""Install or disable the worker's Yandex API key. Never pass a key via argv."""
+import getpass
+import os
+from pathlib import Path
+import sys
+import tempfile
+import warnings
+
+if os.geteuid() != 0:
+    sys.exit("Run as root.")
+directory = Path("/etc/scheduler-ai")
+keyfile = directory / "key"
+if sys.argv[1:] == ["--disable"]:
+    keyfile.unlink(missing_ok=True)
+    sys.exit(0)
+if len(sys.argv) != 1 or not sys.stdin.isatty():
+    sys.exit("Use scheduler-ai-token in an interactive SSH terminal.")
+warnings.simplefilter("error", getpass.GetPassWarning)
+key = getpass.getpass("Yandex API key (hidden): ").strip()
+if not 20 <= len(key) <= 512 or not key.isascii() or not key.isprintable() or " " in key:
+    sys.exit("Invalid key format. Existing key unchanged.")
+os.umask(0o077)
+with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as tmp:
+    try:
+        tmp.write(key)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+        os.fchown(tmp.fileno(), 0, directory.stat().st_gid)
+        os.fchmod(tmp.fileno(), 0o440)
+        os.replace(tmp.name, keyfile)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+print("Key saved. The worker will read it on the next request.")

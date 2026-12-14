@@ -65,6 +65,9 @@ func (s *Server) routes() {
 	s.mux.Handle("PUT /api/families/{familyID}/entries/{entryID}", s.require(s.updateEntry))
 	s.mux.Handle("DELETE /api/families/{familyID}/entries/{entryID}", s.require(s.deleteEntry))
 	s.mux.Handle("GET /api/families/{familyID}/entries/{entryID}/history", s.require(s.entryHistory))
+	for _, method := range []string{"GET", "POST", "DELETE"} {
+		s.mux.Handle(method+" /api/families/{familyID}/dictation", s.require(s.dictation))
+	}
 	s.mux.Handle("GET /api/families/{familyID}/telegram", s.require(s.telegramSettings))
 	s.mux.Handle("PUT /api/families/{familyID}/telegram/{chatID}", s.require(s.updateTelegram))
 	s.mux.Handle("POST /api/families/{familyID}/telegram/connect-code", s.require(s.connectCode))

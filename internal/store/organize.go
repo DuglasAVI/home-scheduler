@@ -128,6 +128,10 @@ func (p *Postgres) ChangeMember(ctx context.Context, family, actor, target int64
 		return err
 	}
 	if removing {
+		if _, err := tx.ExecContext(ctx, `WITH canceled AS (DELETE FROM dictation_codes WHERE family_id=$1 AND user_id=$2)
+  DELETE FROM dictation_links WHERE family_id=$1 AND user_id=$2`, family, target); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE member_calendars SET state='archived' WHERE family_id=$1 AND owner_id=$2 AND state='active'", family, target); err != nil {
 			return err
 		}

@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	scheduler "github.com/DuglasAVI/home-scheduler"
+	"github.com/DuglasAVI/home-scheduler/internal/ai"
 	"github.com/DuglasAVI/home-scheduler/internal/config"
 	"github.com/DuglasAVI/home-scheduler/internal/migrate"
 	"github.com/DuglasAVI/home-scheduler/internal/store"
@@ -48,6 +49,7 @@ func run() error {
 	defer database.Close()
 	client := telegram.NewClient(token, os.Getenv("TELEGRAM_API_BASE_URL"))
 	worker := telegram.NewWorker(database, client, os.Getenv("APP_PUBLIC_URL"))
+	worker.EnableDictation(database, ai.Client{Folder: os.Getenv("YANDEX_FOLDER_ID"), KeyFile: os.Getenv("YANDEX_AI_KEY_FILE")})
 	slog.Info("Telegram worker started")
 	return worker.Run(ctx)
 }

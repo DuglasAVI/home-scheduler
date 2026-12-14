@@ -49,11 +49,18 @@ func (w *Worker) setupCommands(ctx context.Context) error {
 
 func (w *Worker) handleUpdate(ctx context.Context, u Update) {
 	if u.Callback != nil {
+		if w.assistant != nil && strings.HasPrefix(u.Callback.Data, "note:") {
+			w.finishNote(ctx, u.Callback)
+			return
+		}
 		w.confirmDisconnect(ctx, u.Callback)
 		return
 	}
 	m := u.Message
 	if m == nil || m.From.IsBot {
+		return
+	}
+	if w.personal(ctx, m) {
 		return
 	}
 	fields := strings.Fields(m.Text)
@@ -82,9 +89,14 @@ func (w *Worker) handleUpdate(ctx context.Context, u Update) {
 
 func (w *Worker) command(ctx context.Context, m *Message, cmd string, args []string) (string, error) {
 	switch cmd {
-	case "/id", "/service":
+	case "/service":
+		return w.aiStatus(ctx, m), nil
+	case "/id":
 		return privateCommand(m, cmd, os.Getenv("SCHEDULER_MONITOR_DIR"), w.now()), nil
 	case "/start":
+		if w.assistant != nil && privateSender(m) {
+			return linkHelp + "\n/note — как создать заметку.\n/help — все команды.", nil
+		}
 		text := "Семейный календарь 📅\nДобавьте меня в семейную группу. На сайте откройте Настройки → Telegram → Создать код подключения. Администратор группы отправляет /connect@" + w.username + " КОД в этот чат.\n\n/status — проверить подключение\n/help — все команды"
 		if w.publicURL != "" {
 			text += "\n" + w.publicURL
@@ -92,6 +104,9 @@ func (w *Worker) command(ctx context.Context, m *Message, cmd string, args []str
 		return text, nil
 	case "/help":
 		var lines []string
+		if w.assistant != nil && privateSender(m) {
+			lines = append(lines, "/note — голосовые и текстовые заметки", "/link — подключить диктовку по коду", "/unlink — отключить диктовку")
+		}
 		for _, c := range commands {
 			lines = append(lines, "/"+c.Command+" — "+c.Description)
 		}

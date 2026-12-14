@@ -108,7 +108,14 @@ type Update struct {
 	Message  *Message  `json:"message,omitempty"`
 }
 
+type Voice struct {
+	FileID   string `json:"file_id"`
+	Duration int    `json:"duration"`
+	Size     int64  `json:"file_size"`
+}
+
 type Message struct {
+	Voice      *Voice `json:"voice,omitempty"`
 	From       User   `json:"from"`
 	SenderChat *Chat  `json:"sender_chat,omitempty"`
 	ID         int64  `json:"message_id"`

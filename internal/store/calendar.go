@@ -226,6 +226,15 @@ func (p *Postgres) CreateEntry(ctx context.Context, familyID, userID int64, in c
 		return calendar.Entry{}, err
 	}
 	defer tx.Rollback()
+	e, err := insertEntry(ctx, tx, familyID, userID, in)
+	if err != nil {
+		return calendar.Entry{}, err
+	}
+	return e, tx.Commit()
+}
+
+func insertEntry(ctx context.Context, tx *sql.Tx, familyID, userID int64, in calendar.EntryInput) (calendar.Entry, error) {
+	var err error
 	if err = checkCalendar(ctx, tx, familyID, in.CalendarID); err != nil {
 		return calendar.Entry{}, err
 	}
@@ -246,7 +255,7 @@ func (p *Postgres) CreateEntry(ctx context.Context, familyID, userID int64, in c
 		 VALUES ($1,$2,$3,'create',$4)`, id, familyID, userID, entryJSON(e)); err != nil {
 		return calendar.Entry{}, err
 	}
-	return e, tx.Commit()
+	return e, nil
 }
 
 func (p *Postgres) UpdateEntry(ctx context.Context, familyID, entryID, userID int64, in calendar.EntryInput) (calendar.Entry, error) {
@@ -362,7 +371,7 @@ func checkCalendar(ctx context.Context, tx *sql.Tx, familyID, id int64) error {
 		return nil
 	}
 	var exists bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM member_calendars WHERE family_id=$1 AND id=$2 AND state='active')", familyID, id).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM member_calendars WHERE family_id=$1 AND id=$2 AND state='active' FOR SHARE)", familyID, id).Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {

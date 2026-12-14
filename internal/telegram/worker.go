@@ -31,6 +31,7 @@ type Store interface {
 }
 
 type Worker struct {
+	assistant *assistant
 	username  string
 	pending   map[int64]disconnectRequest // accessed only by the polling loop
 	store     Store
@@ -71,6 +72,9 @@ func (w *Worker) scheduleLoop(ctx context.Context) error {
 func (w *Worker) RunOnce(ctx context.Context) {
 	if err := w.store.ResetStaleSending(ctx); err != nil {
 		w.log.Error("recover stale publications", "error", err)
+	}
+	if w.assistant != nil {
+		w.maintainAI(ctx)
 	}
 	w.reminders(ctx)
 	w.scheduleDue(ctx)

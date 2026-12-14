@@ -74,3 +74,44 @@ func (s *Server) connectCode(w http.ResponseWriter, r *http.Request, user auth.U
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"code": code})
 }
+
+func (s *Server) dictation(w http.ResponseWriter, r *http.Request, u auth.User) {
+	id, ok := pathID(r, "familyID")
+	if !ok {
+		writeError(w, 400, "Некорректная семья")
+		return
+	}
+	ctx := r.Context()
+	if _, err := s.calendar.Family(ctx, id, u.ID); err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	switch r.Method {
+	case "GET":
+		var linked int64
+		err := s.store.DB().QueryRowContext(ctx, "SELECT COALESCE((SELECT family_id FROM dictation_links WHERE user_id=$1),0)", u.ID).Scan(&linked)
+		if err != nil {
+			s.serviceError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]int64{"familyId": linked})
+	case "DELETE":
+		if err := s.store.UnlinkDictation(ctx, u.ID); err != nil {
+			s.serviceError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	case "POST":
+		var body struct{}
+		if !decode(w, r, &body) {
+			return
+		}
+		code, err := s.store.DictationCode(ctx, u.ID, id)
+		if err != nil {
+			s.serviceError(w, err)
+			return
+		}
+		writeJSON(w, 201, map[string]string{"code": code})
+	}
+}

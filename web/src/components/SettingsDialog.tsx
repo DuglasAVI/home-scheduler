@@ -1,3 +1,4 @@
+import { DictationSettings } from './DictationSettings';
 import { ServiceInvite } from './ServiceInvite';
 import { useEffect, useState } from 'react';
 import { api, jsonOptions } from '../lib/api';
@@ -75,6 +76,7 @@ export function SettingsDialog({ family, userId, calendars, onClose, onFamily }:
         </section>
         <ServiceInvite />
         <Management family={family} userId={userId} calendars={calendars} />
+        <DictationSettings key={family.id} family={family} />
         <section className="telegram-settings">
           <h3>Telegram</h3>
           <ol className="connect-steps">

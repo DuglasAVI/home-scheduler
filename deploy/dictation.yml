@@ -1,0 +1,7 @@
+services:
+  worker:
+    environment:
+      YANDEX_FOLDER_ID: ${YANDEX_FOLDER_ID:?Set YANDEX_FOLDER_ID}
+      YANDEX_AI_KEY_FILE: /run/scheduler-ai/key
+    volumes:
+      - /etc/scheduler-ai:/run/scheduler-ai:ro
