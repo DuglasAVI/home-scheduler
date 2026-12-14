@@ -189,6 +189,9 @@ func (w *Worker) pollLoop(ctx context.Context) {
 		case <-time.After(10 * time.Second):
 		}
 	}
+	if w.assistant != nil && w.botID > 0 {
+		go w.receiptLoop(ctx)
+	}
 	offset, err := w.store.WorkerState(ctx, "telegram_update_offset")
 	if err != nil {
 		w.log.Error("read Telegram offset", "error", err)

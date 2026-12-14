@@ -154,12 +154,84 @@ func purchaseDraft(text string, homes []store.Home) (store.ShoppingDraft, string
 	return d, ""
 }
 
+var categoryMarker = regexp.MustCompile(`(?i)[\s,;.!?]+(?:(?:в|во)\s+(?:категорию|список)|категория)[\s:]+`)
+
+func categoryKey(s string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.Join(strings.Fields(strings.Trim(s, " «»\".,:;!?")), " ")), "ё", "е")
+}
+
+func shoppingDraft(text string, homes []store.Home, categories []store.ShoppingCategory) (store.ShoppingDraft, string, bool, string) {
+	// Separate a trailing category before parsing the house and the products.
+	// Both "на дачу в категорию X" and "в категорию X на дачу" work.
+	label := ""
+	start := len(buyCommand.FindString(text))
+	idx := categoryMarker.FindStringIndex(text[start:])
+	if idx != nil {
+		label = strings.Trim(text[start+idx[1]:], " .,!?:;")
+		text = strings.TrimSpace(text[:start+idx[0]])
+		exact := false
+		for _, c := range categories {
+			if categoryKey(c.Name) == categoryKey(label) {
+				exact = true
+				break
+			}
+		}
+		if !exact {
+			words := strings.Fields(label)
+			longest := 0
+			for _, home := range homes {
+				for _, form := range homeForms(categoryKey(home.Name)) {
+					n := len(strings.Fields(form))
+					if n > longest && n < len(words) && strings.HasSuffix(categoryKey(label), " "+form) {
+						longest = n
+					}
+				}
+			}
+			if longest > 0 {
+				cut := len(words) - longest
+				text += " " + strings.Join(words[cut:], " ")
+				label = strings.Join(words[:cut], " ")
+			}
+		}
+	}
+	d, msg := purchaseDraft(text, homes)
+	list := "Ближайшие"
+	if idx == nil {
+		if d.Planned {
+			list = "Запланированные"
+		}
+		return d, list, false, msg
+	}
+	d.Planned = false
+	key := categoryKey(label)
+	for _, c := range categories {
+		if categoryKey(c.Name) == key {
+			d.CategoryID = c.ID
+			d.CategoryName = c.Name
+			return d, c.Name, false, msg
+		}
+	}
+	switch key {
+	case "ближайшие", "ближайших", "обычные", "основные", "покупок":
+	case "запланированные", "запланированных", "планируемые":
+		d.Planned = true
+		list = "Запланированные"
+	default:
+		return d, list, true, msg
+	}
+	return d, list, false, msg
+}
+
 func (w *Worker) shoppingPreview(ctx context.Context, m *Message, l store.DictationLink, text string) string {
 	homes, err := w.assistant.db.Shopping(ctx, l.FamilyID)
 	if err != nil {
 		return unavailable
 	}
-	d, msg := purchaseDraft(text, homes)
+	categories, err := w.assistant.db.ShoppingCategories(ctx, l.FamilyID)
+	if err != nil {
+		return unavailable
+	}
+	d, list, fallback, msg := shoppingDraft(text, homes, categories)
 	if msg != "" {
 		return msg
 	}
@@ -167,10 +239,10 @@ func (w *Worker) shoppingPreview(ctx context.Context, m *Message, l store.Dictat
 	if err != nil {
 		return unavailable
 	}
-	list := "Ближайшие"
-	if d.Planned {
-		list = "Запланированные"
-	}
+
 	preview := fmt.Sprintf("🛒 %s · %s\nСемья: %s\n\n• %s\n\nДобавить в покупки? Подтвердите в течение 15 минут.", d.HomeName, list, l.Family, strings.Join(d.Titles, "\n• "))
+	if fallback {
+		preview = "Категория не найдена. Выбраны «Ближайшие».\n\n" + preview
+	}
 	return w.sendPreview(ctx, m, token, preview, "✅ Добавить")
 }

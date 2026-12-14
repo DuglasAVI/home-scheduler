@@ -133,7 +133,8 @@ func (p *Postgres) FinishDraft(ctx context.Context, tg int64, token string, save
 }
 
 func (p *Postgres) CleanDictation(ctx context.Context) error {
-	_, err := p.db.ExecContext(ctx, `DELETE FROM ai_drafts WHERE expires_at<=now();
+	_, err := p.db.ExecContext(ctx, `DELETE FROM draft_receipts WHERE attempts>=6 AND next_try<now();
+ DELETE FROM ai_drafts WHERE expires_at<=now();
  DELETE FROM dictation_codes WHERE expires_at<=now();
  DELETE FROM ai_usage WHERE created_at<now()-interval '62 days'`)
 	return err

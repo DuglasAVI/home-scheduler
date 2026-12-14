@@ -80,3 +80,31 @@ func TestPlannedPurchaseInNamedHome(t *testing.T) {
 		t.Fatal("intercepted event")
 	}
 }
+
+func TestSpokenCategories(t *testing.T) {
+	homes := []store.Home{{ID: 1, Name: "Город", Main: true}, {ID: 2, Name: "Дача"}}
+	cats := []store.ShoppingCategory{{ID: 7, Name: "Новый год"}, {ID: 8, Name: "Приезд гостей"}}
+	for _, tc := range []struct {
+		text              string
+		home, cat         int64
+		planned, fallback bool
+	}{
+		{"Купить мандарины и шампанское. Категория: Новый год.", 1, 7, false, false},
+		{"Купить мандарины и шампанское в категорию Новый год", 1, 7, false, false},
+		{"Купить мандарины и шампанское на дачу в категорию «Новый год»", 2, 7, false, false},
+		{"Купить мандарины и шампанское в список приезд гостей на дачу", 2, 8, false, false},
+		{"Купить мандарины и шампанское в категорию отпуск на дачу", 2, 0, false, true},
+		{"Купить мандарины и шампанское в категорию запланированные", 1, 0, true, false},
+		{"Запланировать покупку мандаринов в категорию отпуск", 1, 0, false, true},
+		{"Запланировать покупку мандаринов в категорию ближайшие", 1, 0, false, false},
+	} {
+		d, _, fallback, msg := shoppingDraft(tc.text, homes, cats)
+		want := "мандарины|шампанское"
+		if strings.HasPrefix(tc.text, "Запланировать") {
+			want = "мандаринов"
+		}
+		if msg != "" || d.HomeID != tc.home || d.CategoryID != tc.cat || d.Planned != tc.planned || fallback != tc.fallback || strings.Join(d.Titles, "|") != want {
+			t.Error(tc, d, msg, fallback)
+		}
+	}
+}

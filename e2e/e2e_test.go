@@ -349,7 +349,7 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	visible(t, probePage.GetByText("Откройте через бота"))
 	// Exercise the mobile view independently of the signed API integration test.
 	if err := probePage.Route("https://telegram.org/**", func(route playwright.Route) {
-		if err := route.Fulfill(playwright.RouteFulfillOptions{ContentType: playwright.String("application/javascript"), Body: `window.Telegram={WebApp:{platform:"android",version:"8.0",initData:"mock",ready(){},close(){}}}`}); err != nil {
+		if err := route.Fulfill(playwright.RouteFulfillOptions{ContentType: playwright.String("application/javascript"), Body: `window.Telegram={WebApp:{platform:"android",version:"8.0",initData:"mock",ready(){},expand(){},close(){}}}`}); err != nil {
 			t.Error(err)
 		}
 	}); err != nil {
@@ -374,6 +374,7 @@ func TestFamilyCalendarJourney(t *testing.T) {
 		t.Fatal("mini app overflow", err)
 	}
 	screenshot(t, probePage, "miniapp.png")
+	testDraftForms(t, probePage, server.URL)
 	if len(consoleErrors) != 0 {
 		t.Fatalf("browser console errors: %#v", consoleErrors)
 	}

@@ -23,12 +23,13 @@ var probeHTML []byte
 //go:embed miniapp/probe.js
 var probeJS []byte
 
-func miniAppPage(w http.ResponseWriter, _ *http.Request) {
+func miniAppPage(w http.ResponseWriter, _ *http.Request) { miniPage(w, probeHTML) }
+func miniPage(w http.ResponseWriter, data []byte) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' https://telegram.org; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'")
-	w.Write(probeHTML)
+	w.Write(data)
 }
 
 func miniAppScript(w http.ResponseWriter, _ *http.Request) {

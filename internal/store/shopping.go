@@ -144,10 +144,12 @@ func (p *Postgres) SetMainHome(ctx context.Context, family, home int64) error {
 }
 
 type ShoppingDraft struct {
-	HomeID   int64
-	HomeName string
-	Titles   []string
-	Planned  bool
+	CategoryID   int64
+	CategoryName string
+	HomeID       int64
+	HomeName     string
+	Titles       []string
+	Planned      bool
 }
 
 func insertShopping(ctx context.Context, tx *sql.Tx, family, user int64, d ShoppingDraft) error {
@@ -159,8 +161,17 @@ func insertShopping(ctx context.Context, tx *sql.Tx, family, user int64, d Shopp
 	if err != nil {
 		return err
 	}
+	if d.CategoryID != 0 {
+		err = tx.QueryRowContext(ctx, "SELECT id FROM shopping_categories WHERE family_id=$1 AND id=$2 AND name=$3 FOR SHARE", family, d.CategoryID, d.CategoryName).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+	}
 	for _, title := range d.Titles {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO shopping_items(home_id,created_by,title,planned) VALUES($1,$2,$3,$4)", id, user, title, d.Planned); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO shopping_items(home_id,created_by,title,planned,category_id) VALUES($1,$2,$3,$4,NULLIF($5::bigint,0))", d.HomeID, user, title, d.Planned, d.CategoryID); err != nil {
 			return err
 		}
 	}
