@@ -138,8 +138,11 @@ func parse(raw string, calendars []calendar.MemberCalendar, allowPersonal bool, 
 	if dec.Decode(&p) != nil || dec.Decode(new(any)) != io.EOF {
 		return in, ErrFormat
 	}
-	if p.Unclear || strings.ContainsFunc(p.Title, unicode.IsControl) || len([]rune(p.Notes)) > 600 {
-		return in, ErrUnclear
+	if p.Unclear {
+		return in, fmt.Errorf("%w: model declined", ErrUnclear)
+	}
+	if strings.ContainsFunc(p.Title, unicode.IsControl) || len([]rune(p.Notes)) > 600 {
+		return in, fmt.Errorf("%w: invalid title or notes", ErrUnclear)
 	}
 	in = calendar.EntryInput{Title: p.Title, Notes: p.Notes, EntryDate: p.EntryDate, EndDate: p.EndDate, StartTime: p.StartTime, Schedule: p.Schedule}
 	target := strings.TrimSpace(p.Calendar)
@@ -160,13 +163,13 @@ func parse(raw string, calendars []calendar.MemberCalendar, allowPersonal bool, 
 		}
 	}
 	if calendar.ValidateEntry(&in) != nil || (in.Repeat != "weekly" && len(in.Weekdays) > 0) || (in.Until != "" && (in.Repeat == "" || in.Repeat == "none")) {
-		return in, ErrUnclear
+		return in, fmt.Errorf("%w: invalid entry or schedule", ErrUnclear)
 	}
 	return in, nil
 }
 
 // Parse returns the usage estimate in millionths of a rouble for Alice AI LLM Flash.
-// Zero means missing usage data. The caller then retains the reservation.
+// Zero on success means local parsing. Negative means missing usage data. The caller then retains the reservation.
 func (c Client) Parse(ctx context.Context, text string, now time.Time, calendars []calendar.MemberCalendar) (calendar.EntryInput, int64, error) {
 	var empty calendar.EntryInput
 	d, err := splitDictation(text, now)
@@ -175,6 +178,11 @@ func (c Client) Parse(ctx context.Context, text string, now time.Time, calendars
 	}
 	text = d.text
 	allowPersonal, named := calendarRequest(text, calendars)
+	if !allowPersonal {
+		if in, ok := d.bookingDraft(); ok {
+			return in, 0, nil
+		}
+	}
 	names := []string{}
 	for _, cal := range calendars {
 		if allowPersonal && cal.State == "active" {
@@ -207,7 +215,7 @@ func (c Client) Parse(ctx context.Context, text string, now time.Time, calendars
 	if err == nil {
 		err = d.apply(&in)
 	}
-	var cost int64
+	cost := int64(-1)
 	if response.Usage.Input > 0 && response.Usage.Output > 0 {
 		cost = response.Usage.Input*100 + response.Usage.Output*200
 	}

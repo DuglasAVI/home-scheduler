@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"context"
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
 	"testing"
 	"time"
@@ -55,6 +56,28 @@ func TestNoteInstructions(t *testing.T) {
 	for _, s := range []string{"добавь в заметку завтра", "создай карточку", "завтра работа в заметку добавь"} {
 		if _, err := splitDictation(s, now); err == nil {
 			t.Error(s)
+		}
+	}
+}
+
+func TestBookingWithoutModel(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	for _, suffix := range []string{" во вторник", ". В заметку добавь что на вторник", " добавь в заметку на вторник"} {
+		for _, reminder := range []string{"", ", напомни за час"} {
+			text := "Поставь напоминание на среду, записать собаку на груминг" + suffix + reminder
+			in, cost, err := (Client{}).Parse(context.Background(), text, now, nil)
+			if err != nil || cost != 0 || in.Title != "Записать собаку на груминг" || in.Notes != "Записать на вторник" || in.EntryDate != "2026-12-16" || in.EndDate != in.EntryDate || in.CalendarID != 0 || in.StartTime != "" {
+				t.Fatal(text, in, cost, err)
+			}
+			if reminder == "" && in.RemindMinutes != nil || reminder != "" && (in.RemindMinutes == nil || *in.RemindMinutes != 60) {
+				t.Fatal(text, in)
+			}
+		}
+	}
+	for _, suffix := range []string{" в пять", " в календарь Работа", " каждый месяц", " и купить корм", " завтра", " с пятницы по воскресенье"} {
+		d, _ := splitDictation("На среду записать собаку на груминг"+suffix, now)
+		if _, ok := d.bookingDraft(); ok {
+			t.Fatal(suffix)
 		}
 	}
 }

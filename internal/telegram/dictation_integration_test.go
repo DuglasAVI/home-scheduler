@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,6 +52,7 @@ func TestDictation(t *testing.T) {
 	if err = os.WriteFile(key, []byte("fake"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	var speechCalls atomic.Int32
 	tokenCh := make(chan string, 2)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -101,14 +103,11 @@ func TestDictation(t *testing.T) {
 				t.Error("voice data")
 			}
 			body = `{"result":"Созвон завтра в пять в календарь Работа"}`
-		case "ai.api.cloud.yandex.net":
-			if strings.Contains(string(data), "груминг") {
-				if !strings.Contains(string(data), "2026-12-16 записать собаку на груминг напомни за час") || strings.Contains(string(data), "вторник") {
-					t.Error("notes leaked into scheduling")
-				}
-				body = `{"choices":[{"message":{"content":"{\"title\":\"Записать собаку на груминг\",\"entryDate\":\"2026-12-16\"}"}}],"usage":{"prompt_tokens":450,"completion_tokens":60}}`
-				break
+			if speechCalls.Add(1) == 2 {
+				body = `{"result":"Поставь напоминание на среду записать собаку на груминг во вторник, напомни за час"}`
 			}
+		case "ai.api.cloud.yandex.net":
+
 			if !strings.Contains(string(data), "Созвон завтра") || !strings.Contains(string(data), "Работа") {
 				t.Error("bad AI input")
 			}
@@ -167,13 +166,16 @@ func TestDictation(t *testing.T) {
 		t.Fatal("duplicate", err)
 	}
 	worker.SetNow(func() time.Time { return time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC) })
-	m.ID = 4
-	m.Text = "Поставь напоминание на среду записать собаку на груминг во вторник, напомни за час"
+	m = Message{From: m.From, Chat: m.Chat, ID: 4, Voice: &Voice{FileID: "booking", Duration: 5}}
 	worker.handleUpdate(ctx, Update{Message: &m})
 	select {
 	case cb.Data = <-tokenCh:
 	case <-time.After(5 * time.Second):
 		t.Fatal("no grooming draft")
+	}
+	n, v, total, err = db.AIStats(ctx)
+	if err != nil || n != 2 || v != 2 || total != 395200 {
+		t.Fatal(n, v, total, err)
 	}
 	worker.handleUpdate(ctx, Update{Callback: cb})
 	grooming, err := db.ListEntries(ctx, family.ID, "2026-12-15", "2026-12-16")

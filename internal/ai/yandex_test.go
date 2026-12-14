@@ -73,3 +73,14 @@ func TestExplicitCalendarWins(t *testing.T) {
 		t.Fatal(in, err)
 	}
 }
+
+func TestFullModelReply(t *testing.T) {
+	raw := " ```\n" + `{"title":"записать собаку на груминг","notes":"","entryDate":"2026-12-16","endDate":"","startTime":"","calendar":"","remindMinutes":null,"repeat":"none","weekdays":[],"until":"","unclear":false}` + "\n```"
+	in, err := parse(raw, nil, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.EntryDate != "2026-12-16" || in.Title != "записать собаку на груминг" {
+		t.Fatal(in)
+	}
+}

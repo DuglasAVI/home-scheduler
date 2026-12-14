@@ -197,7 +197,7 @@ func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink, t
 		}
 	}
 	in, cost, err := a.ai.Parse(ctx, text, now, own)
-	if cost > 0 {
+	if cost > 0 || (cost == 0 && err == nil) {
 		cost += int64((seconds+14)/15) * 162600
 		if a.db.ChargeAI(ctx, m.From.ID, m.ID, cost) != nil {
 			w.log.Warn("AI usage adjustment failed")
@@ -211,6 +211,7 @@ func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink, t
 		return "Не нашёл этот календарь. Назовите свой личный календарь точнее или выберите семейный."
 	}
 	if errors.Is(err, ai.ErrUnclear) {
+		w.log.Warn("Dictation rejected", "reason", err, "voice", m.Voice != nil)
 		return unclear
 	}
 	if err != nil {

@@ -138,3 +138,25 @@ func (d dictation) apply(in *calendar.EntryInput) error {
 	}
 	return nil
 }
+
+// Handle only simple, all-day bookings. Leave times, ranges, recurrence,
+// calendar selection and compound requests to the general parser.
+var simpleBooking = regexp.MustCompile(`(?i)^(\d{4}-\d{2}-\d{2})\s+((?:записать(?:ся)?|забронировать)(?:\s+[\p{L}-]+){1,10})[.!?]*$`)
+var schedulingWords = regexp.MustCompile(`(?i)\s(?:в|во|с|со|по|до|через|и|или|а|за|утром|вечером|днём|днем|сегодня|завтра|послезавтра|ежедневно|еженедельно|ежемесячно|кажд\p{L}*|напом\p{L}*|календар\p{L}*|` + weekdayName + `)(?:\s|$)`)
+
+func (d dictation) bookingDraft() (calendar.EntryInput, bool) {
+	text := d.text
+	if idx := offset.FindStringIndex(text); idx != nil {
+		text = strings.TrimRight(text[:idx[0]], " ,.;:!?—–-")
+		text = strings.TrimSuffix(text, " и")
+	}
+	match := simpleBooking.FindStringSubmatch(text)
+	if match == nil || schedulingWords.MatchString(match[2]) {
+		return calendar.EntryInput{}, false
+	}
+	title := []rune(match[2])
+	title[0] = unicode.ToUpper(title[0])
+	in := calendar.EntryInput{Title: string(title), EntryDate: match[1]}
+	err := d.apply(&in)
+	return in, err == nil
+}
