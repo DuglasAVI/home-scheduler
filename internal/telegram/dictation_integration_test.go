@@ -168,7 +168,7 @@ func TestDictation(t *testing.T) {
 	}
 	worker.SetNow(func() time.Time { return time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC) })
 	m.ID = 4
-	m.Text = "Поставь напоминание на среду, записать собаку на груминг. В заметку добавь что на вторник, напомни за час"
+	m.Text = "Поставь напоминание на среду записать собаку на груминг во вторник, напомни за час"
 	worker.handleUpdate(ctx, Update{Message: &m})
 	select {
 	case cb.Data = <-tokenCh:

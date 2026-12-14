@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
 )
@@ -12,10 +13,11 @@ import (
 // Isolate explicitly dictated notes before the model sees the schedule.
 // Dates, times and calendar names in this field are just text.
 const (
-	remindVerb = `(?:напомни(?:те)?|предупреди(?:те)?|уведоми(?:те)?|напоминание|с напоминанием)(?:\s+мне)?\s+`
-	separator  = `[\s,.:;!?—–-]+`
-	noteVerb   = `(?:добавь|добавьте|запиши|запишите|напиши|напишите|укажи|укажите|впиши|впишите|внеси|внесите|допиши|допишите)`
-	noteField  = `(?:в|во)\s+(?:заметк(?:у|е|и|ах)|примечани(?:е|я|и|ях)|описани[еи]|комментари(?:й|и|ях))`
+	weekdayName = `понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье`
+	remindVerb  = `(?:напомни(?:те)?|предупреди(?:те)?|уведоми(?:те)?|напоминание|с напоминанием)(?:\s+мне)?\s+`
+	separator   = `[\s,.:;!?—–-]+`
+	noteVerb    = `(?:добавь|добавьте|запиши|запишите|напиши|напишите|укажи|укажите|впиши|впишите|внеси|внесите|допиши|допишите)`
+	noteField   = `(?:в|во)\s+(?:заметк(?:у|е|и|ах)|примечани(?:е|я|и|ях)|описани[еи]|комментари(?:й|и|ях))`
 )
 
 var (
@@ -27,8 +29,38 @@ var (
 	appointment      = regexp.MustCompile(`(?i)(?:^|\s)записать(?:\s|$)`)
 	appointmentDate  = regexp.MustCompile(`(?i)^на\s+(?:понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье|завтра|послезавтра|[0-9])`)
 	weekdayQualifier = regexp.MustCompile(`(?i)^(?:следующ|будущ|этой|через|по\s|до\s|[0-9]+\s+[а-я]+я)`)
-	weekdayPrefix    = regexp.MustCompile(`(?i)^(?:на|во?)\s+(понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье)` + separator)
+	weekdayPrefix    = regexp.MustCompile(`(?i)^(?:на|во?)\s+(` + weekdayName + `)` + separator)
+	cardDate         = regexp.MustCompile(`(?i)^(?:на\s+)?(?:\d{4}-\d{2}-\d{2}|сегодня|завтра|послезавтра)` + separator)
+	bookingVerb      = regexp.MustCompile(`(?i)(?:^|\s)(записать(?:ся)?|забронировать)(?:\s|$)`)
+	bookingDay       = regexp.MustCompile(`(?i)` + separator + `(?:на|во?)\s+((?:` + weekdayName + `)(?:\s+(?:следующей|этой) недели)?(?:\s+в\s+\d{1,2}(?::\d{2})?(?:\s+(?:утра|вечера|дня))?)?)[\s,.!?]*$`)
 )
+
+// Only infer a second date when the card already has its own date and
+// the appointment ends with a single weekday, optionally followed by a clock.
+func splitBooking(main string) (string, string) {
+	if !cardDate.MatchString(main) {
+		return main, ""
+	}
+	before, after := main, ""
+	if idx := reminderMarker.FindStringIndex(main); idx != nil {
+		before, after = main[:idx[0]], main[idx[0]:]
+	}
+	day := bookingDay.FindStringSubmatchIndex(before)
+	if day == nil {
+		return main, ""
+	}
+	action := before[:day[0]]
+	verb := bookingVerb.FindStringSubmatch(action)
+	if verb == nil {
+		return main, ""
+	}
+	label := []rune(strings.ToLower(verb[1]))
+	label[0] = unicode.ToUpper(label[0])
+	if after != "" {
+		action += " " + strings.TrimLeft(after, " ,.;:!?—–-")
+	}
+	return action, string(label) + " на " + before[day[2]:day[3]]
+}
 
 type dictation struct {
 	text, notes string
@@ -70,6 +102,10 @@ func splitDictation(text string, now time.Time) (dictation, error) {
 				break
 			}
 		}
+	}
+	if action, note := splitBooking(main); note != "" {
+		main = action
+		notes = append([]string{note}, notes...)
 	}
 	d := dictation{text: main + tail, notes: strings.Join(notes, "\n")}
 	if match := offset.FindStringSubmatch(strings.ToLower(d.text)); match != nil {
