@@ -81,6 +81,10 @@ func TestDictation(t *testing.T) {
 							t.Error("wrong calendar preview", body.Text)
 						}
 					}
+				} else if strings.Contains(body.Text, "колбасы") {
+					if !strings.Contains(body.Text, "🛒 Дом · Ближайшие") || !strings.Contains(body.Text, "• яйца\n• 2 пачки колбасы\n• хлеб") {
+						t.Error(body.Text)
+					}
 				} else if strings.Contains(body.Text, "🛒") {
 					if !strings.Contains(body.Text, "Дача · Ближайшие") || !strings.Contains(body.Text, "• яйца\n• огурцы\n• хлеб") {
 						t.Error(body.Text)
@@ -118,6 +122,9 @@ func TestDictation(t *testing.T) {
 			}
 			if speechCalls.Load() == 3 {
 				body = `{"result":"Купить яйца огурцы и хлеб"}`
+			}
+			if speechCalls.Load() == 4 {
+				body = `{"result":"Купить яйца 2 пачки колбасы и хлеб"}`
 			}
 		case "ai.api.cloud.yandex.net":
 			if strings.Contains(string(data), "купить корм") {
@@ -253,6 +260,26 @@ func TestDictation(t *testing.T) {
 	if after, _ := db.Shopping(ctx, family.ID); len(after[0].Items) != 0 || len(after[1].Items) != 3 {
 		t.Fatal("reminder changed shopping", after)
 	}
+	quantity := Message{From: m.From, Chat: m.Chat, ID: 7, Voice: &Voice{FileID: "quantity", Duration: 5}}
+	worker.handleUpdate(ctx, Update{Message: &quantity})
+	select {
+	case cb.Data = <-tokenCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no quantity preview")
+	}
+	if before, err := db.Shopping(ctx, family.ID); err != nil || len(before[0].Items) != 0 {
+		t.Fatal(before, err)
+	}
+	worker.handleUpdate(ctx, Update{Callback: cb})
+	after, err := db.Shopping(ctx, family.ID)
+	if err != nil || len(after) != 2 || len(after[0].Items) != 3 || len(after[1].Items) != 3 {
+		t.Fatal(after, err)
+	}
+	for i, want := range []string{"яйца", "2 пачки колбасы", "хлеб"} {
+		if item := after[0].Items[i]; item.Title != want || item.Planned {
+			t.Fatal(item)
+		}
+	}
 	for _, action := range []string{"cancel", "expiry", "unlink"} {
 		token, err = db.SaveDraft(ctx, l.ID, calendar.EntryInput{Title: "Extra", EntryDate: "2027-01-05"})
 		if err != nil {
@@ -273,11 +300,7 @@ func TestDictation(t *testing.T) {
 			t.Fatal(action, err)
 		}
 	}
-	for i := int64(10); i < 11; i++ {
-		if err = db.ReserveAI(ctx, tg, i, 0); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// The five messages above exhaust the per-minute quota.
 	if err = db.ReserveAI(ctx, tg, 15, 0); !errors.Is(err, store.ErrLimit) {
 		t.Fatal("minute limit", err)
 	}

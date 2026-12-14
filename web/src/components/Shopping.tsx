@@ -2,10 +2,12 @@ import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Archive, ArchiveRestore, ArrowLeftRight, Check, Circle, House, Pencil, Plus, Star, X } from 'lucide-react';
 import { api, jsonOptions } from '../lib/api';
+import { Dialog } from './Dialog';
 import './shopping.css';
 
 type Props = { familyId: number; userId: number };
-type Item = { id: number; title: string; author: string; planned: boolean; version: number };
+type Category = { id: number; name: string };
+type Item = { categoryId: number; id: number; title: string; author: string; planned: boolean; version: number };
 type Home = { id: number; name: string; main: boolean; archived: boolean; items: Item[] };
 type Change = { path: string; method: 'PUT' | 'POST' | 'DELETE'; data?: object };
 
@@ -14,7 +16,7 @@ function useHomes({ familyId, userId }: Props) {
   const queryKey = ['homes', userId, familyId];
   const base = '/api/families/' + familyId + '/homes';
   const query = useQuery({
-    queryKey, queryFn: ({ signal }) => api<Home[]>(base, { signal }),
+    queryKey, queryFn: ({ signal }) => api<{ homes: Home[]; categories: Category[] }>(base + '?categories=1', { signal }),
     refetchInterval: 10000, refetchOnMount: 'always',
   });
   const change = useMutation({
@@ -27,7 +29,7 @@ function useHomes({ familyId, userId }: Props) {
     {query.isError && <button className="text-button" onClick={() => query.refetch()}>Не удалось обновить список. Повторить</button>}
     {change.error && <p className="form-error" role="alert">{change.error.message}</p>}
   </>;
-  return { homes: query.data ?? [], change, feedback };
+  return { homes: query.data?.homes ?? [], categories: query.data?.categories ?? [], change, feedback };
 }
 
 export function HomeSettings(props: Props) {
@@ -68,29 +70,76 @@ export function HomeSettings(props: Props) {
   </section>;
 }
 
+// Built-in lists have no category ID in storage.
+const immediate = 0;
+const later = -1;
+const builtIn = [{ id: immediate, name: 'Ближайшие' }, { id: later, name: 'Запланированные' }];
+const listOf = (item: Item) => item.planned ? later : item.categoryId;
+const destination = (id: number) => ({ planned: id === later, categoryId: Math.max(0, id) });
+
 export function Shopping(props: Props) {
-  const { homes, change, feedback } = useHomes(props);
-  const [planned, setPlanned] = useState(false);
-  // The API orders the main home first, then the remaining homes by creation.
+  const { homes, categories, change, feedback } = useHomes(props);
+  const client = useQueryClient();
+  const [selected, setSelected] = useState(immediate);
+  const [editor, setEditor] = useState<Category>();
+  const lists = [...builtIn, ...categories];
+  const current = lists.find(c => c.id === selected) ?? builtIn[0];
   const active = homes.filter(home => !home.archived);
-  const count = (later: boolean) => active.reduce((n, h) => n + h.items.filter(i => i.planned === later).length, 0);
+  const count = (id: number) => active.reduce((n, h) => n + h.items.filter(i => listOf(i) === id).length, 0);
+  const save = useMutation({
+    mutationFn: ({ id, name, remove }: Category & { remove?: boolean }) => {
+      const url = '/api/families/' + props.familyId + '/shopping-categories' + (id ? '/' + id : '');
+      return api<Category>(url, remove ? { method: 'DELETE' } : jsonOptions(id ? 'PUT' : 'POST', { name }));
+    },
+    onSuccess: async (result, input) => {
+      await client.invalidateQueries({ queryKey: ['homes', props.userId, props.familyId] });
+      setSelected(input.remove ? immediate : result.id);
+      setEditor(undefined);
+    },
+  });
+  const open = (category: Category) => { save.reset(); setEditor(category); };
   return <main className="shopping-board">
     {feedback}
     <div className="shop-tabs">
-      {[false, true].map(later => <button key={String(later)} aria-pressed={planned === later} disabled={change.isPending}
-        onClick={() => setPlanned(later)}>{later ? 'Запланированные' : 'Ближайшие'} <b>{count(later)}</b></button>)}
+      {lists.map(list => <button key={list.id} aria-pressed={current.id === list.id} disabled={change.isPending}
+        onClick={() => setSelected(list.id)}>{list.name} <b>{count(list.id)}</b></button>)}
     </div>
-    {active.map(home => <HomeList key={home.id + ':' + planned} home={home} planned={planned} change={change} />)}
-    {count(planned) > 0 && <small>Купили товар? Нажмите на кружок, чтобы сразу удалить его. Стрелки переносят товар в другой список.</small>}
+    <div className="category-tools">
+      <button className="text-button" disabled={change.isPending} onClick={() => open({ id: 0, name: '' })}><Plus size={17}/>Категория</button>
+      {current.id > 0 && <button className="text-button" disabled={change.isPending} onClick={() => open(current)}><Pencil size={15}/>Изменить категорию</button>}
+    </div>
+    {editor && <Dialog title={editor.id ? 'Изменить категорию' : 'Новая категория'} onClose={() => !save.isPending && setEditor(undefined)}>
+      <form className="entry-form" onSubmit={event => {
+        event.preventDefault();
+        if (editor.name.trim() && !save.isPending) save.mutate(editor);
+      }}>
+        <label>Название категории<input autoFocus maxLength={48} required placeholder="Например, Новый год"
+          value={editor.name} onChange={event => setEditor({ ...editor, name: event.target.value })}/></label>
+        <small>Категория будет доступна всей семье во всех домах.</small>
+        {save.error && <p className="form-error" role="alert">{save.error.message}</p>}
+        <button className="primary-button" disabled={save.isPending || !editor.name.trim()}>{editor.id ? 'Сохранить категорию' : 'Создать категорию'}</button>
+        {editor.id > 0 && <button className="danger-button" type="button" disabled={save.isPending}
+          onClick={() => { if (window.confirm('Удалить пустую категорию во всех домах?')) save.mutate({ ...editor, remove: true }); }}>Удалить категорию</button>}
+      </form>
+    </Dialog>}
+    {active.map(home => <HomeList key={home.id + ':' + current.id} home={home} selected={current.id} lists={lists} change={change} />)}
+    {count(current.id) > 0 && <small>Купили товар? Нажмите на кружок, чтобы сразу удалить его. Стрелки переносят товар в другой список.</small>}
   </main>;
 }
 
-function HomeList({ home, planned, change }: {
+function HomeList({ home, selected, lists, change }: {
   home: Home;
-  planned: boolean;
+  selected: number;
+  lists: Category[];
   change: ReturnType<typeof useHomes>['change'];
 }) {
-  const items = home.items.filter(item => item.planned === planned);
+  const planned = selected === later;
+  const items = home.items.filter(item => listOf(item) === selected);
+  const [moving, setMoving] = useState<Item>();
+  const transfer = (item: Item, id: number) => change.mutate({
+    method: 'PUT', path: '/' + home.id + '/items/' + item.id,
+    data: { title: item.title, ...destination(id), version: item.version },
+  }, { onSuccess: () => setMoving(undefined) });
   const [editing, setEditing] = useState<Item>();
   const field = useRef<HTMLInputElement>(null);
   const [title, setTitle] = useState('');
@@ -99,8 +148,8 @@ function HomeList({ home, planned, change }: {
     const path = '/' + home.id + '/items';
     if (!title.trim() || change.isPending) return;
     change.mutate(editing
-      ? { method: 'PUT', path: path + '/' + editing.id, data: { title, planned, version: editing.version } }
-      : { method: 'POST', path, data: { title, planned } }, { onSuccess: reset });
+      ? { method: 'PUT', path: path + '/' + editing.id, data: { title, ...destination(selected), version: editing.version } }
+      : { method: 'POST', path, data: { title, ...destination(selected) } }, { onSuccess: reset });
   };
   return <section className="home-list" aria-label={home.name}>
     <h2 className="shop-house"><House size={21}/>{home.name}{home.main && <small>Основной</small>}</h2>
@@ -114,7 +163,7 @@ function HomeList({ home, planned, change }: {
     </form>
     {items.map(item => {
       const path = '/' + home.id + '/items/' + item.id;
-      const move = planned ? 'В ближайшие' : 'В запланированные';
+      const move = lists.length > 2 ? 'Перенести' : planned ? 'В ближайшие' : 'В запланированные';
       return <div className="shop-row" key={item.id}>
         <button className="icon-button buy" disabled={change.isPending || !!editing} aria-label={'Куплено ' + item.title} title="Куплено · удалить"
           onClick={() => change.mutate({ method: 'DELETE', path: path + '/' + item.version })}><Circle size={23}/></button>
@@ -122,9 +171,17 @@ function HomeList({ home, planned, change }: {
         <button className="icon-button" title={'Изменить ' + item.title} disabled={change.isPending}
           onClick={() => { setEditing(item); setTitle(item.title); field.current?.focus(); }}><Pencil size={17}/></button>
         <button className="icon-button" title={move + ' · ' + item.title} disabled={change.isPending || !!editing}
-          onClick={() => change.mutate({ method: 'PUT', path, data: { title: item.title, planned: !planned, version: item.version } })}><ArrowLeftRight size={19}/></button>
+          onClick={() => { if (lists.length > 2) { change.reset(); setMoving(item); } else transfer(item, planned ? immediate : later); }}><ArrowLeftRight size={19}/></button>
       </div>;
     })}
+    {moving && <Dialog title="Перенести покупку" onClose={() => setMoving(undefined)}>
+      <div className="entry-form">
+        <strong>{moving.title} · {home.name}</strong>
+        {lists.filter(c => c.id !== selected).map(c => <button key={c.id} className="secondary-button" disabled={change.isPending}
+          onClick={() => transfer(moving, c.id)}>{c.name}</button>)}
+        {change.error && <p className="form-error" role="alert">{change.error.message}</p>}
+      </div>
+    </Dialog>}
     {!items.length && <small className="shop-empty">{planned ? 'Пока ничего не запланировано' : 'Список пока пуст'}</small>}
   </section>;
 }

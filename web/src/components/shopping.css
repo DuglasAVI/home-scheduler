@@ -18,8 +18,10 @@
 .shop-house small { background: var(--surface); padding: 2px 8px; border-radius: 6px; }
 .shopping-board button:disabled, .house-settings button:disabled { cursor: default; }
 .shop-house svg { flex: none; }
-.shop-tabs button { flex: 1; }
-.shop-tabs { gap: 0; max-width: 100%; background: var(--surface); }
+.shop-tabs button { flex: 1 1 auto; overflow-wrap: anywhere; min-width: 0; }
+.category-tools { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.category-tools + .home-list { padding-top: 6px; }
+.shop-tabs { flex-wrap: wrap; gap: 0; max-width: 100%; background: var(--surface); }
 .shop-tabs button {
   min-height: 46px; border: 0; font-size: 15px; padding: 8px 14px;
   color: var(--brand); background: transparent; font-weight: 750;

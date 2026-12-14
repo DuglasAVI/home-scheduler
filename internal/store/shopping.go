@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
+
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+	"github.com/lib/pq"
 )
 
 type Home struct {
@@ -15,16 +18,17 @@ type Home struct {
 	Items    []Purchase `json:"items"`
 }
 type Purchase struct {
-	ID      int64  `json:"id"`
-	Title   string `json:"title"`
-	Planned bool   `json:"planned"`
-	Author  string `json:"author"`
-	Version int64  `json:"version"`
+	CategoryID int64  `json:"categoryId"`
+	ID         int64  `json:"id"`
+	Title      string `json:"title"`
+	Planned    bool   `json:"planned"`
+	Author     string `json:"author"`
+	Version    int64  `json:"version"`
 }
 
 func (p *Postgres) Shopping(ctx context.Context, family int64) ([]Home, error) {
 	rows, err := p.db.QueryContext(ctx, `
- SELECT h.id,h.name,h.main,h.archived,coalesce(i.id,0),coalesce(i.title,''),coalesce(i.planned,false),coalesce(u.username,''),coalesce(i.version,0)
+ SELECT h.id,h.name,h.main,h.archived,coalesce(i.id,0),coalesce(i.title,''),coalesce(i.planned,false),coalesce(u.username,''),coalesce(i.version,0),coalesce(i.category_id,0)
  FROM homes h LEFT JOIN shopping_items i ON i.home_id=h.id AND NOT h.archived
  LEFT JOIN users u ON u.id=i.created_by
  WHERE h.family_id=$1 ORDER BY h.main DESC,h.id,i.id`, family)
@@ -36,7 +40,7 @@ func (p *Postgres) Shopping(ctx context.Context, family int64) ([]Home, error) {
 	for rows.Next() {
 		var h Home
 		var i Purchase
-		if err := rows.Scan(&h.ID, &h.Name, &h.Main, &h.Archived, &i.ID, &i.Title, &i.Planned, &i.Author, &i.Version); err != nil {
+		if err := rows.Scan(&h.ID, &h.Name, &h.Main, &h.Archived, &i.ID, &i.Title, &i.Planned, &i.Author, &i.Version, &i.CategoryID); err != nil {
 			return nil, err
 		}
 		if len(homes) == 0 || homes[len(homes)-1].ID != h.ID {
@@ -84,15 +88,24 @@ func (p *Postgres) ChangePurchase(ctx context.Context, family, home, user int64,
 	if err != nil {
 		return err
 	}
+	if item.CategoryID != 0 {
+		err = tx.QueryRowContext(ctx, "SELECT id FROM shopping_categories WHERE family_id=$1 AND id=$2 FOR SHARE", family, item.CategoryID).Scan(&item.CategoryID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+	}
 	var result sql.Result
 	switch {
 	case remove:
 		result, err = tx.ExecContext(ctx, "DELETE FROM shopping_items WHERE home_id=$1 AND id=$2 AND version=$3", home, item.ID, item.Version)
 	case item.ID != 0:
-		result, err = tx.ExecContext(ctx, `UPDATE shopping_items SET title=$4,planned=$5,version=version+1
- WHERE home_id=$1 AND id=$2 AND version=$3`, home, item.ID, item.Version, item.Title, item.Planned)
+		result, err = tx.ExecContext(ctx, `UPDATE shopping_items SET title=$4,planned=$5,category_id=NULLIF($6::bigint,0),version=version+1
+ WHERE home_id=$1 AND id=$2 AND version=$3`, home, item.ID, item.Version, item.Title, item.Planned, item.CategoryID)
 	default:
-		result, err = tx.ExecContext(ctx, "INSERT INTO shopping_items(home_id,created_by,title,planned) VALUES($1,$2,$3,$4)", home, user, item.Title, item.Planned)
+		result, err = tx.ExecContext(ctx, "INSERT INTO shopping_items(home_id,created_by,title,planned,category_id) VALUES($1,$2,$3,$4,NULLIF($5::bigint,0))", home, user, item.Title, item.Planned, item.CategoryID)
 	}
 	if err != nil {
 		return err
@@ -152,4 +165,62 @@ func insertShopping(ctx context.Context, tx *sql.Tx, family, user int64, d Shopp
 		}
 	}
 	return nil
+}
+
+type ShoppingCategory struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+func (p *Postgres) ShoppingCategories(ctx context.Context, family int64) ([]ShoppingCategory, error) {
+	rows, err := p.db.QueryContext(ctx, "SELECT id,name FROM shopping_categories WHERE family_id=$1 ORDER BY id", family)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []ShoppingCategory{}
+	for rows.Next() {
+		var c ShoppingCategory
+		if err = rows.Scan(&c.ID, &c.Name); err != nil {
+			return nil, err
+		}
+		list = append(list, c)
+	}
+	return list, rows.Err()
+}
+
+var ErrCategoryName = errors.New("Категория с таким названием уже есть")
+var ErrCategoryUsed = errors.New("Сначала перенесите или удалите покупки из этой категории во всех домах, включая архивные")
+
+func (p *Postgres) SaveShoppingCategory(ctx context.Context, family, id int64, name string) (ShoppingCategory, error) {
+	c := ShoppingCategory{Name: name}
+	key := strings.ToLower(name)
+	if key == "ближайшие" || key == "запланированные" {
+		return c, ErrCategoryName
+	}
+	var err error
+	if id == 0 {
+		err = p.db.QueryRowContext(ctx, "INSERT INTO shopping_categories(family_id,name,normalized) VALUES($1,$2,$3) RETURNING id", family, name, key).Scan(&c.ID)
+	} else {
+		err = p.db.QueryRowContext(ctx, "UPDATE shopping_categories SET name=$2,normalized=$3 WHERE family_id=$1 AND id=$4 RETURNING id", family, name, key, id).Scan(&c.ID)
+	}
+	if isUniqueViolation(err) {
+		return c, ErrCategoryName
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return c, ErrNotFound
+	}
+	return c, err
+}
+
+func (p *Postgres) DeleteShoppingCategory(ctx context.Context, family, id int64) error {
+	err := p.db.QueryRowContext(ctx, "DELETE FROM shopping_categories WHERE family_id=$1 AND id=$2 RETURNING id", family, id).Scan(&id)
+	var pg *pq.Error
+	if errors.As(err, &pg) && pg.Code == "23503" {
+		return ErrCategoryUsed
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
 }

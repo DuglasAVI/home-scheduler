@@ -279,6 +279,33 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	visible(t, second.Locator(".shop-row:has-text('Кофе')"))
 	click(t, page, "Куплено Кофе", true)
 	visible(t, second.Locator(".shop-empty"))
+	click(t, page, "Категория", true)
+	fillLabel(t, page, "Название категории", "Новый год")
+	click(t, page, "Создать категорию", true)
+	visible(t, page.Locator(".shop-tabs [aria-pressed=true]:has-text('Новый год')"))
+	if err := input.Fill("Мандарины"); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Locator(".shop-add button").Click(); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, first.Locator(".shop-row:has-text('Мандарины')"))
+	visible(t, second.Locator(".shop-empty"))
+	click(t, page, "Изменить категорию", true)
+	fillLabel(t, page, "Название категории", "Приезд гостей")
+	click(t, page, "Сохранить категорию", true)
+	visible(t, page.Locator(".shop-tabs [aria-pressed=true]:has-text('Приезд гостей')"))
+	if overflow, err := page.Evaluate("document.documentElement.scrollWidth > window.innerWidth"); err != nil || overflow == true {
+		t.Fatal("category overflow", err)
+	}
+	screenshot(t, page, "shopping-custom.png")
+	click(t, page, "Перенести · Мандарины", true)
+	click(t, page, "Ближайшие", true)
+	visible(t, first.Locator(".shop-empty"))
+	click(t, page, "Ближайшие 1", true)
+	visible(t, first.Locator(".shop-row:has-text('Мандарины')"))
+	click(t, page, "Куплено Мандарины", true)
+	visible(t, first.Locator(".shop-empty"))
 	click(t, page, "Неделя", true)
 	if err := page.SetViewportSize(1440, 1000); err != nil {
 		t.Fatal(err)

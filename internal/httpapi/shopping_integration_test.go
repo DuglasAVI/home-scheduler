@@ -75,4 +75,38 @@ func TestShopping(t *testing.T) {
 	if err := db.DB().QueryRow("SELECT count(*) FROM shopping_items WHERE id=$1", i.ID).Scan(&count); err != nil || count != 0 {
 		t.Fatal(err, count)
 	}
+
+	categories := root + "/shopping-categories"
+	var category store.ShoppingCategory
+	a.call("POST", categories, map[string]string{"name": "Новый год"}, &category, 200)
+	if category.ID <= 0 {
+		t.Fatal(category)
+	}
+	for _, name := range []string{"новый  ГОД", "Ближайшие", "ЗАПЛАНИРОВАННЫЕ"} {
+		b.call("POST", categories, map[string]string{"name": name}, nil, 409)
+	}
+	target := categories + "/" + id(category.ID)
+	b.call("PUT", target, map[string]string{"name": "Гости"}, nil, 200)
+	var foreign []store.Home
+	b.call("GET", other, nil, &foreign, 200)
+	custom := map[string]any{"title": "Гирлянда", "categoryId": category.ID}
+	b.call("POST", other+"/"+id(foreign[0].ID)+"/items", custom, nil, 404)
+	b.call("POST", house+"/items", custom, nil, 204)
+	if len(get()[1].Items) != 0 {
+		t.Fatal("old client exposed custom purchases as immediate")
+	}
+	var board struct {
+		Homes      []store.Home
+		Categories []store.ShoppingCategory
+	}
+	a.call("GET", path+"?categories=1", nil, &board, 200)
+	if len(board.Categories) != 1 || board.Categories[0].Name != "Гости" || len(board.Homes[1].Items) != 1 || board.Homes[1].Items[0].CategoryID != category.ID {
+		t.Fatal(board)
+	}
+	a.call("DELETE", target, nil, nil, 409)
+	a.call("PUT", house+"/items/"+id(board.Homes[1].Items[0].ID), map[string]any{"title": "Гирлянда", "version": 1, "planned": true}, nil, 204)
+	a.call("DELETE", target, nil, nil, 204)
+	if got := get()[1].Items[0]; !got.Planned || got.CategoryID != 0 {
+		t.Fatal(got)
+	}
 }

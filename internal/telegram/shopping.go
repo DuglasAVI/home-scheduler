@@ -47,7 +47,31 @@ var groceryWord = regexp.MustCompile(`(?i)^(?:яйца|огурцы|хлеб|б�
 	`помидоры|томаты|морковь|картофель|картошку|лук|чеснок|капусту|перец|зелень|яблоки|бананы|апельсины|лимоны|груши|` +
 	`рис|гречку|макароны|муку|соль|сахар|кофе|чай|сок|воду|мясо|рыбу|курицу|колбасу|сосиски|печенье|шоколад)$`)
 
+// A quantity starts a new item only when a product follows the unit.
+// "яйца 2 пачки колбасы" splits, while "яйца 2 пачки" stays intact.
+var quantityStart = regexp.MustCompile(`(?i)(?:^|\s)(?:\d+(?:[,.]\d+)?|один|одну|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять|полтора|полторы)\s+` +
+	`(?:пач(?:ку|ка|ки|ек)|упаков(?:ку|ка|ки|ок)|бутыл(?:ку|ка|ки|ок)|банк(?:у|а|и)|банок|пакет(?:а|ов)?|короб(?:ку|ка|ки|ок)|штук(?:у|а|и)?|шт|кг|кило(?:грамм(?:а|ов)?)?|г|грамм(?:а|ов)?|л|мл|литр(?:а|ов)?)\.?\s+\p{L}`)
+
 func splitGroceries(title string) []string {
+	matches := quantityStart.FindAllStringIndex(title, -1)
+	if len(matches) == 0 {
+		return splitSingleWords(title)
+	}
+	var items []string
+	if first := matches[0][0]; first > 0 {
+		items = splitSingleWords(strings.TrimSpace(title[:first]))
+	}
+	for i, match := range matches {
+		end := len(title)
+		if i+1 < len(matches) {
+			end = matches[i+1][0]
+		}
+		items = append(items, strings.TrimSpace(title[match[0]:end]))
+	}
+	return items
+}
+
+func splitSingleWords(title string) []string {
 	words := strings.Fields(title)
 	if len(words) > 1 {
 		for _, word := range words {
