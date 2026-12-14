@@ -24,6 +24,7 @@ type Client struct {
 
 var ErrDisabled = errors.New("AI key unavailable")
 var ErrUnclear = errors.New("ambiguous request")
+var ErrFormat = errors.New("invalid model response format")
 var ErrCalendar = errors.New("unknown calendar")
 
 func (c Client) Ready() bool {
@@ -89,9 +90,22 @@ type proposal struct {
 func parse(raw string, calendars []calendar.MemberCalendar) (calendar.EntryInput, error) {
 	var p proposal
 	var in calendar.EntryInput
+	// Alice may wrap a single JSON document in a plain or language-tagged Markdown fence.
+	raw = strings.TrimSpace(raw)
+	const fence = "```"
+	if strings.HasPrefix(raw, fence) {
+		header, body, ok := strings.Cut(raw, "\n")
+		if !ok || (strings.TrimSpace(header) != fence && !strings.EqualFold(strings.TrimSpace(header), fence+"json")) || !strings.HasSuffix(body, fence) {
+			return in, ErrFormat
+		}
+		raw = strings.TrimSuffix(body, fence)
+	}
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&p) != nil || dec.Decode(new(any)) != io.EOF || p.Unclear || strings.ContainsFunc(p.Title, unicode.IsControl) || len([]rune(p.Notes)) > 600 {
+	if dec.Decode(&p) != nil || dec.Decode(new(any)) != io.EOF {
+		return in, ErrFormat
+	}
+	if p.Unclear || strings.ContainsFunc(p.Title, unicode.IsControl) || len([]rune(p.Notes)) > 600 {
 		return in, ErrUnclear
 	}
 	in = calendar.EntryInput{Title: p.Title, Notes: p.Notes, EntryDate: p.EntryDate, EndDate: p.EndDate, StartTime: p.StartTime, Schedule: p.Schedule}
@@ -145,13 +159,9 @@ func (c Client) Parse(ctx context.Context, text string, now time.Time, calendars
 		return empty, 0, err
 	}
 	if len(response.Choices) == 0 {
-		return empty, 0, ErrUnclear
+		return empty, 0, ErrFormat
 	}
-	raw := strings.TrimSpace(response.Choices[0].Message.Content)
-	if strings.HasPrefix(raw, "\x60\x60\x60json") && strings.HasSuffix(raw, "\x60\x60\x60") {
-		raw = strings.TrimSuffix(strings.TrimPrefix(raw, "\x60\x60\x60json"), "\x60\x60\x60")
-	}
-	in, err := parse(raw, calendars)
+	in, err := parse(response.Choices[0].Message.Content, calendars)
 	var cost int64
 	if response.Usage.Input > 0 && response.Usage.Output > 0 {
 		cost = response.Usage.Input*100 + response.Usage.Output*200

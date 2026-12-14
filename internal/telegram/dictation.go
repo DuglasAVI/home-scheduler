@@ -203,6 +203,10 @@ func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink, t
 			w.log.Warn("AI usage adjustment failed")
 		}
 	}
+	if errors.Is(err, ai.ErrFormat) {
+		w.log.Warn("AI returned invalid draft format")
+		return "Сервис вернул некорректный формат заметки. Запись не создана. Попробуйте ещё раз."
+	}
 	if errors.Is(err, ai.ErrCalendar) {
 		return "Не нашёл этот календарь. Назовите свой личный календарь точнее или выберите семейный."
 	}
@@ -245,7 +249,7 @@ func preview(in calendar.EntryInput, l store.DictationLink, name string) string 
 		fmt.Fprintf(&b, " — %s", in.EndDate)
 	}
 	if in.StartTime != "" {
-		fmt.Fprintf(&b, " в %s", in.StartTime)
+		fmt.Fprintf(&b, "\n🕒 Время: %s", in.StartTime)
 	} else {
 		b.WriteString(" · весь день")
 	}

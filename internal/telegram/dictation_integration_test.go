@@ -99,7 +99,7 @@ func TestDictation(t *testing.T) {
 			if !strings.Contains(string(data), "Созвон завтра") || !strings.Contains(string(data), "Работа") {
 				t.Error("bad AI input")
 			}
-			body = `{"choices":[{"message":{"content":"{\"title\":\"Созвон\",\"entryDate\":\"2027-01-05\",\"startTime\":\"17:00\",\"calendar\":\"Работа\",\"remindMinutes\":60}"}}],"usage":{"prompt_tokens":500,"completion_tokens":100}}`
+			body = `{"choices":[{"message":{"content":"\u0060\u0060\u0060\n{\"title\":\"Созвон\",\"entryDate\":\"2027-01-05\",\"startTime\":\"17:00\",\"calendar\":\"Работа\",\"remindMinutes\":60}\n\u0060\u0060\u0060"}}],"usage":{"prompt_tokens":500,"completion_tokens":100}}`
 		default:
 			t.Error("unexpected request")
 		}

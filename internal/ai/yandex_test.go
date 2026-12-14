@@ -24,3 +24,20 @@ func TestParse(t *testing.T) {
 		}
 	}
 }
+
+func TestModelFences(t *testing.T) {
+	const note = `{"title":"Покормить собаку","entryDate":"2026-12-15","startTime":"06:00","remindMinutes":60,"repeat":"none","weekdays":[],"unclear":false}`
+	const fence = "```"
+	for _, tag := range []string{"", "json", "JSON"} {
+		raw := " " + fence + tag + "\r\n" + note + "\r\n" + fence + "\n"
+		got, err := parse(raw, nil)
+		if err != nil || got.StartTime != "06:00" || got.RemindMinutes == nil || *got.RemindMinutes != 60 {
+			t.Fatalf("tag=%q: %#v %v", tag, got, err)
+		}
+	}
+	for _, raw := range []string{fence + "\n" + note, fence + "js\n" + note + "\n" + fence, fence + "\n" + note + note + "\n" + fence, fence + "\n" + note + "\n" + fence + " trailing"} {
+		if _, err := parse(raw, nil); err == nil {
+			t.Error("accepted malformed response")
+		}
+	}
+}
