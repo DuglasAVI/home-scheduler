@@ -337,6 +337,43 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	visible(t, page.GetByText("Корзина пуста"))
 	click(t, page, "Закрыть")
 	visible(t, page.Locator(".sticker"))
+	// Isolate the simulated Telegram SDK from the installed PWA's script cache.
+	probePage, err := browser.NewPage(playwright.BrowserNewPageOptions{ServiceWorkers: playwright.ServiceWorkerPolicyBlock, Viewport: &playwright.Size{Width: 320, Height: 680}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probePage.Close()
+	if _, err := probePage.Goto(server.URL + "/miniapp/"); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, probePage.GetByText("Откройте через бота"))
+	// Exercise the mobile view independently of the signed API integration test.
+	if err := probePage.Route("https://telegram.org/**", func(route playwright.Route) {
+		if err := route.Fulfill(playwright.RouteFulfillOptions{ContentType: playwright.String("application/javascript"), Body: `window.Telegram={WebApp:{platform:"android",version:"8.0",initData:"mock",ready(){},close(){}}}`}); err != nil {
+			t.Error(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := probePage.Route("**/api/miniapp/probe", func(route playwright.Route) {
+		if body, err := route.Request().PostData(); err != nil || body != `{"initData":"mock"}` {
+			t.Error("wrong SDK payload")
+		}
+		if err := route.Fulfill(playwright.RouteFulfillOptions{ContentType: playwright.String("application/json"), Body: `{"ok":true}`}); err != nil {
+			t.Error(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := probePage.Goto(server.URL + "/miniapp/?test=1#tgWebAppData=mock"); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, probePage.GetByText("Проверка пройдена"))
+	visible(t, probePage.GetByText("android · 8.0"))
+	if overflow, err := probePage.Evaluate("document.documentElement.scrollWidth > window.innerWidth"); err != nil || overflow == true {
+		t.Fatal("mini app overflow", err)
+	}
+	screenshot(t, probePage, "miniapp.png")
 	if len(consoleErrors) != 0 {
 		t.Fatalf("browser console errors: %#v", consoleErrors)
 	}

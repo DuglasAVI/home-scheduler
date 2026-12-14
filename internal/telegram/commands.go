@@ -41,6 +41,7 @@ func (w *Worker) setupCommands(ctx context.Context) error {
 		return errors.New("missing Telegram bot username")
 	}
 	w.username = me.Username
+	w.botID = me.ID
 	if err := w.client.call(ctx, "setMyCommands", map[string]any{"commands": commands}, nil); err != nil {
 		w.log.Warn("set Telegram command menu", "error", err)
 	}
@@ -89,6 +90,8 @@ func (w *Worker) handleUpdate(ctx context.Context, u Update) {
 
 func (w *Worker) command(ctx context.Context, m *Message, cmd string, args []string) (string, error) {
 	switch cmd {
+	case "/miniapp":
+		return w.miniApp(ctx, m)
 	case "/service":
 		return w.aiStatus(ctx, m), nil
 	case "/id":

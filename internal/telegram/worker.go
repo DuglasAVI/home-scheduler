@@ -32,6 +32,7 @@ type Store interface {
 
 type Worker struct {
 	assistant *assistant
+	botID     int64
 	username  string
 	pending   map[int64]disconnectRequest // accessed only by the polling loop
 	store     Store

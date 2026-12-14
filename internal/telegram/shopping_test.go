@@ -63,3 +63,20 @@ func TestPurchaseDraft(t *testing.T) {
 		}
 	}
 }
+
+func TestPlannedPurchaseInNamedHome(t *testing.T) {
+	homes := []store.Home{{ID: 1, Name: "Дача", Main: true}, {ID: 2, Name: "Город"}}
+	for _, text := range []string{"запланировать покупку чехла для дивана в город", "Запланируй покупку чехла для дивана в Город.", "Нужно запланировать покупку чехла для дивана в город"} {
+		if !buyCommand.MatchString(text) {
+			t.Errorf("sent to calendar: %s", text)
+			continue
+		}
+		d, msg := purchaseDraft(text, homes)
+		if msg != "" || !d.Planned || d.HomeID != 2 || len(d.Titles) != 1 || d.Titles[0] != "чехла для дивана" {
+			t.Error(text, d, msg)
+		}
+	}
+	if buyCommand.MatchString("Запланировать встречу в городе") {
+		t.Fatal("intercepted event")
+	}
+}

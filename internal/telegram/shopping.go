@@ -14,7 +14,7 @@ import (
 var (
 	buyCommand = regexp.MustCompile(`(?i)^(?:пожалуйста[\s,]+)?(?:мне\s+|нам\s+)?(?:` +
 		`(?:(?:надо|нужно|необходимо|хочу|хотим)(?:\s+будет)?\s+)?купить|купи(?:те)?|давай(?:те)?\s+купим|` +
-		`добавь (?:в (?:список )?покупок|в покупки)|запланируй покупку)(?:[\s,:.!?—-]+|$)(?:пожалуйста(?:[\s,]+|$))?`)
+		`добавь (?:в (?:список )?покупок|в покупки)|(?:(?:надо|нужно|необходимо)\s+)?запланир(?:уй(?:те)?|овать)\s+покупку)(?:[\s,:.!?—-]+|$)(?:пожалуйста(?:[\s,]+|$))?`)
 	products = regexp.MustCompile(`(?i)(?:[,;\n]+\s*(?:и\s+)?|\s+и\s+)`)
 	decimal  = regexp.MustCompile(`([0-9]),([0-9])`)
 	homeHint = regexp.MustCompile(`(?:^| )(?:для дома |в дом |дом |на дачу|для дачи|в квартиру|для квартиры|на участок|на даче|в квартире|на дом)`)
@@ -87,7 +87,7 @@ func splitSingleWords(title string) []string {
 func purchaseDraft(text string, homes []store.Home) (store.ShoppingDraft, string) {
 	var d store.ShoppingDraft
 	command := buyCommand.FindString(text)
-	d.Planned = strings.Contains(strings.ToLower(command), "запланируй")
+	d.Planned = strings.Contains(strings.ToLower(command), "запланир")
 	body := strings.TrimSpace(strings.Trim(text[len(command):], " ,.:;!?—-"))
 	// Match a complete destination at either end. Prefer the longest name.
 	key := func(s string) string { return strings.ReplaceAll(strings.ToLower(s), "ё", "е") }
