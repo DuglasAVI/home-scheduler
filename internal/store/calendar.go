@@ -61,6 +61,9 @@ func (p *Postgres) CreateFamily(ctx context.Context, userID int64, name, timezon
 	if err != nil {
 		return calendar.Family{}, err
 	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO homes(family_id,name,main) VALUES($1,'Дом',true)", f.ID); err != nil {
+		return calendar.Family{}, err
+	}
 	if _, err = tx.ExecContext(ctx,
 		`INSERT INTO family_members (family_id, user_id, role) VALUES ($1, $2, 'owner')`, f.ID, userID); err != nil {
 		return calendar.Family{}, err

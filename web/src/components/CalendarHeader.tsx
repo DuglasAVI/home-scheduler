@@ -1,4 +1,4 @@
-import { CalendarDays, ChevronLeft, ChevronRight, Plus, Settings, LogOut } from 'lucide-react';
+import { ShoppingCart, CalendarDays, ChevronLeft, ChevronRight, Plus, Settings, LogOut } from 'lucide-react';
 import { moveAnchor, viewTitle } from '../lib/dates';
 import type { Family, User, View } from '../lib/types';
 
@@ -8,6 +8,8 @@ type Props = {
   user: User;
   anchor: Date;
   view: View;
+  shopping: boolean;
+  onShopping: () => void;
   onFamily: (id: number) => void;
   onAnchor: (date: Date | null) => void;
   onView: (view: View) => void;
@@ -33,21 +35,22 @@ export function CalendarHeader(props: Props) {
         </div>
       </div>
       <div className="calendar-toolbar">
-        <div className="date-navigation">
+        {props.shopping ? <h1 className="shopping-heading"><ShoppingCart />Покупки</h1> : <div className="date-navigation">
           <button className="icon-button" aria-label="Назад" onClick={() => props.onAnchor(moveAnchor(props.anchor, props.view, -1))}><ChevronLeft /></button>
           <button className="today-button" onClick={() => props.onAnchor(null)}>Сегодня</button>
           <button className="icon-button" aria-label="Вперёд" onClick={() => props.onAnchor(moveAnchor(props.anchor, props.view, 1))}><ChevronRight /></button>
           <h1>{viewTitle(props.anchor, props.view)}</h1>
-        </div>
+        </div>}
         <div className="view-actions">
-          <div className="view-switch" aria-label="Период">
+          <div className="view-switch" aria-label="Раздел">
             {(['day', 'week', 'month'] as View[]).map((view) => (
-              <button key={view} className={props.view === view ? 'active' : ''} onClick={() => props.onView(view)}>
+              <button key={view} className={!props.shopping && props.view === view ? 'active' : ''} onClick={() => props.onView(view)}>
                 {view === 'day' ? 'День' : view === 'week' ? 'Неделя' : 'Месяц'}
               </button>
             ))}
+            <button className={props.shopping ? "active" : ""} onClick={props.onShopping}>Покупки</button>
           </div>
-          <button className="primary-button add-button" onClick={props.onAdd}><Plus size={19} />Добавить</button>
+          {!props.shopping && <button className="primary-button add-button" onClick={props.onAdd}><Plus size={19} />Добавить</button>}
         </div>
       </div>
     </header>

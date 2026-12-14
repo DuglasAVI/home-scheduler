@@ -1,0 +1,155 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+)
+
+type Home struct {
+	ID       int64      `json:"id"`
+	Name     string     `json:"name"`
+	Main     bool       `json:"main"`
+	Archived bool       `json:"archived"`
+	Items    []Purchase `json:"items"`
+}
+type Purchase struct {
+	ID      int64  `json:"id"`
+	Title   string `json:"title"`
+	Planned bool   `json:"planned"`
+	Author  string `json:"author"`
+	Version int64  `json:"version"`
+}
+
+func (p *Postgres) Shopping(ctx context.Context, family int64) ([]Home, error) {
+	rows, err := p.db.QueryContext(ctx, `
+ SELECT h.id,h.name,h.main,h.archived,coalesce(i.id,0),coalesce(i.title,''),coalesce(i.planned,false),coalesce(u.username,''),coalesce(i.version,0)
+ FROM homes h LEFT JOIN shopping_items i ON i.home_id=h.id AND NOT h.archived
+ LEFT JOIN users u ON u.id=i.created_by
+ WHERE h.family_id=$1 ORDER BY h.main DESC,h.id,i.id`, family)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	homes := []Home{}
+	for rows.Next() {
+		var h Home
+		var i Purchase
+		if err := rows.Scan(&h.ID, &h.Name, &h.Main, &h.Archived, &i.ID, &i.Title, &i.Planned, &i.Author, &i.Version); err != nil {
+			return nil, err
+		}
+		if len(homes) == 0 || homes[len(homes)-1].ID != h.ID {
+			h.Items = []Purchase{}
+			homes = append(homes, h)
+		}
+		if i.ID != 0 {
+			home := &homes[len(homes)-1]
+			home.Items = append(home.Items, i)
+		}
+	}
+	return homes, rows.Err()
+}
+
+var ErrHomeName = errors.New("Дом с таким названием уже есть")
+
+func (p *Postgres) SaveHome(ctx context.Context, family, home int64, name string, archived bool) error {
+	var err error
+	if home == 0 {
+		_, err = p.db.ExecContext(ctx, "INSERT INTO homes(family_id,name) VALUES($1,$2)", family, name)
+	} else {
+		err = p.db.QueryRowContext(ctx, `UPDATE homes SET name=$3,archived=$4
+ WHERE family_id=$1 AND id=$2 AND NOT (main AND $4) RETURNING id`, family, home, name, archived).Scan(&home)
+	}
+	if isUniqueViolation(err) {
+		return ErrHomeName
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+// Lock the active home while writing so archiving cannot race a purchase.
+func (p *Postgres) ChangePurchase(ctx context.Context, family, home, user int64, item Purchase, remove bool) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx, `SELECT id FROM homes WHERE family_id=$1 AND id=$2 AND NOT archived FOR SHARE`, family, home).Scan(&home)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	var result sql.Result
+	switch {
+	case remove:
+		result, err = tx.ExecContext(ctx, "DELETE FROM shopping_items WHERE home_id=$1 AND id=$2 AND version=$3", home, item.ID, item.Version)
+	case item.ID != 0:
+		result, err = tx.ExecContext(ctx, `UPDATE shopping_items SET title=$4,planned=$5,version=version+1
+ WHERE home_id=$1 AND id=$2 AND version=$3`, home, item.ID, item.Version, item.Title, item.Planned)
+	default:
+		result, err = tx.ExecContext(ctx, "INSERT INTO shopping_items(home_id,created_by,title,planned) VALUES($1,$2,$3,$4)", home, user, item.Title, item.Planned)
+	}
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return calendar.ErrConflict
+	}
+	return tx.Commit()
+}
+
+func (p *Postgres) SetMainHome(ctx context.Context, family, home int64) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Serialize changes to the single default, including concurrent requests.
+	if _, err = tx.ExecContext(ctx, "SELECT id FROM families WHERE id=$1 FOR UPDATE", family); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE homes SET main=false WHERE family_id=$1 AND main", family); err != nil {
+		return err
+	}
+	err = tx.QueryRowContext(ctx, "UPDATE homes SET main=true WHERE family_id=$1 AND id=$2 AND NOT archived RETURNING id", family, home).Scan(&home)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type ShoppingDraft struct {
+	HomeID   int64
+	HomeName string
+	Titles   []string
+	Planned  bool
+}
+
+func insertShopping(ctx context.Context, tx *sql.Tx, family, user int64, d ShoppingDraft) error {
+	var id int64
+	err := tx.QueryRowContext(ctx, "SELECT id FROM homes WHERE family_id=$1 AND id=$2 AND name=$3 AND NOT archived FOR SHARE", family, d.HomeID, d.HomeName).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	for _, title := range d.Titles {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO shopping_items(home_id,created_by,title,planned) VALUES($1,$2,$3,$4)", id, user, title, d.Planned); err != nil {
+			return err
+		}
+	}
+	return nil
+}

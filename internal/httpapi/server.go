@@ -41,6 +41,15 @@ func New(authService *auth.Service, calendarService *calendar.Service, database 
 }
 
 func (s *Server) routes() {
+	const homes = "/api/families/{familyID}/homes"
+	s.mux.Handle("PUT "+homes+"/{homeID}/main", s.require(s.mainHome))
+	const purchases = homes + "/{homeID}/items"
+	s.mux.Handle("GET "+homes, s.require(s.shopping))
+	s.mux.Handle("POST "+homes, s.require(s.saveHome))
+	s.mux.Handle("PUT "+homes+"/{homeID}", s.require(s.saveHome))
+	s.mux.Handle("POST "+purchases, s.require(s.purchase))
+	s.mux.Handle("PUT "+purchases+"/{itemID}", s.require(s.purchase))
+	s.mux.Handle("DELETE "+purchases+"/{itemID}/{version}", s.require(s.purchase))
 	s.mux.HandleFunc("GET /healthz", s.health)
 	s.mux.Handle("POST /api/service-invites", s.require(s.serviceInvite))
 	s.mux.Handle("POST /api/password", s.require(s.changePassword))

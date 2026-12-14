@@ -1,3 +1,4 @@
+import { Shopping } from "./components/Shopping";
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { addDays, differenceInCalendarDays, parseISO } from 'date-fns';
@@ -20,6 +21,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [familyId, setFamilyId] = useState<number | null>(null);
+  const [shopping, setShopping] = useState(false);
   const [view, setView] = useState<View>('week');
   const [selectedDay, setAnchor] = useState<Date | null>(null);
   const [now, setNow] = useState(() => new Date());
@@ -41,6 +43,7 @@ export default function App() {
     const unauthorized = () => {
       queryClient.clear();
       setUser(null);
+      setShopping(false);
       setFamilyId(null);
       setEntryDialog(false);
       setSettingsOpen(false);
@@ -83,7 +86,7 @@ export default function App() {
   const entriesQuery = useQuery({
     queryKey: ['entries', user?.id, family?.id, range.from, range.to],
     queryFn: () => api<{ entries: Entry[] }>(`/api/families/${family!.id}/entries?from=${range.from}&to=${range.to}`),
-    enabled: Boolean(family),
+    enabled: Boolean(family) && !shopping,
     select: (result) => result.entries,
     refetchInterval: 30_000,
   });
@@ -167,9 +170,10 @@ export default function App() {
   return (
     <div className={`app-shell bg-${family.background}`}>
       <CalendarHeader families={families} family={family} user={user} anchor={anchor} view={view}
-        onFamily={(id) => { setFamilyId(id); setAnchor(null); }} onAnchor={setAnchor} onView={setView} onAdd={() => openNew()}
+        onFamily={(id) => { setFamilyId(id); setAnchor(null); }} onAnchor={setAnchor} shopping={shopping} onShopping={() => setShopping(true)}
+        onView={next => { setShopping(false); setView(next); }} onAdd={() => openNew()}
         onSettings={() => setSettingsOpen(true)} onLogout={logout} />
-      <main className={`calendar-board view-${view}`}>
+      {shopping ? <Shopping key={family.id} familyId={family.id} userId={user.id} /> : <main className={`calendar-board view-${view}`}>
         <div className="board-tools">
           <CalendarFilters key={family.id} {...filters} />
           <div className="board-buttons">
@@ -195,7 +199,7 @@ export default function App() {
           {[0, 7, 14, 21, 28, 35].map(start => <CalendarWeek key={isoDate(month[start])} {...weekProps}
             days={month.slice(start, start + 7)} month={anchor.getMonth()} />)}
         </section>}
-      </main>
+      </main>}
       {entryDialog && <EntryDialog timezone={family.timezone} key={editing?.id ?? `new-${dialogDate.toISOString()}`} familyId={family.id}
         calendars={filters.calendars} defaultCalendarId={filters.calendars.find(c => !filters.hidden.includes(c.id))?.id ?? 0}
         entry={editing ?? undefined} initialDate={dialogDate}

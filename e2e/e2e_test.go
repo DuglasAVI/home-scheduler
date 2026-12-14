@@ -213,6 +213,11 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	}
 
 	click(t, page, "Настройки")
+	fillLabel(t, page, "Название дома", "Дача")
+	click(t, page, "Добавить дом", true)
+	visible(t, page.Locator(".house-row:has-text('Дача')"))
+	click(t, page, "Сделать основным Дача", true)
+	visible(t, page.Locator(".house-row:has-text('Дача'):has-text('Основной')"))
 	click(t, page, "Розовый", true)
 	click(t, page, "Сохранить оформление", true)
 	checkColor(t, page, ".sticker", "rgb(255, 206, 219)")
@@ -224,6 +229,30 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	click(t, page, "Создать код подключения")
 	visible(t, page.Locator(".secret-code output").Last())
 	click(t, page, "Закрыть")
+	click(t, page, "Покупки", true)
+	visible(t, page.Locator(".shop-add"))
+	for _, width := range []int{1440, 375, 320} {
+		if err := page.SetViewportSize(width, 812); err != nil {
+			t.Fatal(err)
+		}
+		if overflow, err := page.Evaluate("document.documentElement.scrollWidth > window.innerWidth"); err != nil || overflow == true {
+			t.Fatal("shopping overflow", width, err)
+		}
+	}
+	fillLabel(t, page, "Название покупки", "Хлеб")
+	click(t, page, "Добавить покупку", true)
+	visible(t, page.Locator(".shop-row:has-text('Хлеб')"))
+	click(t, page, "В запланированные · Хлеб", true)
+	visible(t, page.Locator(".shop-empty"))
+	click(t, page, "Запланированные")
+	visible(t, page.Locator(".shop-row:has-text('Хлеб')"))
+	screenshot(t, page, "shopping.png")
+	click(t, page, "Куплено Хлеб", true)
+	visible(t, page.Locator(".shop-empty"))
+	click(t, page, "Неделя", true)
+	if err := page.SetViewportSize(1440, 1000); err != nil {
+		t.Fatal(err)
+	}
 	click(t, page, "Выйти")
 	fillLabel(t, page, "Имя", "Семья Тест")
 	fillLabel(t, page, "Пароль", "password123")

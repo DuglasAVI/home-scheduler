@@ -75,7 +75,17 @@ func TestDictation(t *testing.T) {
 				t.Error(err)
 			}
 			if len(body.Markup.Keys) > 0 {
-				if strings.Contains(body.Text, "груминг") {
+				if strings.Contains(body.Text, "Купить корм") {
+					for _, part := range []string{"📅 Купить корм", "Заметки: надо купить корм во вторник", "Календарь: Семейный", "16.12.2026 в 08:00"} {
+						if !strings.Contains(body.Text, part) {
+							t.Error("wrong calendar preview", body.Text)
+						}
+					}
+				} else if strings.Contains(body.Text, "🛒") {
+					if !strings.Contains(body.Text, "Дача · Ближайшие") || !strings.Contains(body.Text, "• хлеб") {
+						t.Error(body.Text)
+					}
+				} else if strings.Contains(body.Text, "груминг") {
 					for _, part := range []string{"Заметки: Записать на вторник", "16.12.2026 в 08:00", "Календарь: Семейный"} {
 						if !strings.Contains(body.Text, part) {
 							t.Error("missing", part, body.Text)
@@ -106,8 +116,17 @@ func TestDictation(t *testing.T) {
 			if speechCalls.Add(1) == 2 {
 				body = `{"result":"Поставь напоминание на среду записать собаку на груминг во вторник, напомни за час"}`
 			}
+			if speechCalls.Load() == 3 {
+				body = `{"result":"Надо купить хлеб и молоко"}`
+			}
 		case "ai.api.cloud.yandex.net":
-
+			if strings.Contains(string(data), "купить корм") {
+				if strings.Contains(string(data), "вторник") || !strings.Contains(string(data), "2026-12-16 купить корм") {
+					t.Error("notes leaked into scheduling", string(data))
+				}
+				body = `{"choices":[{"message":{"content":"{\"title\":\"Купить корм\",\"entryDate\":\"2026-12-16\"}"}}],"usage":{"prompt_tokens":420,"completion_tokens":51}}`
+				break
+			}
 			if !strings.Contains(string(data), "Созвон завтра") || !strings.Contains(string(data), "Работа") {
 				t.Error("bad AI input")
 			}
@@ -182,6 +201,58 @@ func TestDictation(t *testing.T) {
 	if err != nil || len(grooming) != 1 || grooming[0].EntryDate != "2026-12-16" || grooming[0].Notes != "Записать на вторник" || grooming[0].RemindMinutes == nil || *grooming[0].RemindMinutes != 60 || grooming[0].StartTime != "" || grooming[0].CalendarID != 0 {
 		t.Fatal(grooming, err)
 	}
+	if err = db.SaveHome(ctx, family.ID, 0, "Дача", false); err != nil {
+		t.Fatal(err)
+	}
+	homes, err := db.Shopping(ctx, family.ID)
+	if err != nil || len(homes) != 2 {
+		t.Fatal(err, homes)
+	}
+	if err = db.SetMainHome(ctx, family.ID, homes[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	m.ID = 5
+	worker.handleUpdate(ctx, Update{Message: &m})
+	select {
+	case cb.Data = <-tokenCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no shopping preview")
+	}
+	if err = db.SetMainHome(ctx, family.ID, homes[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if before, _ := db.Shopping(ctx, family.ID); len(before[1].Items) != 0 {
+		t.Fatal(before)
+	}
+	worker.handleUpdate(ctx, Update{Callback: cb})
+	worker.handleUpdate(ctx, Update{Callback: cb})
+	if after, _ := db.Shopping(ctx, family.ID); len(after[1].Items) != 2 || len(after[0].Items) != 0 || after[1].Items[0].Title != "хлеб" {
+		t.Fatal(after)
+	}
+	note := Message{From: m.From, Chat: m.Chat, ID: 6, Text: "Поставь напоминание на среду купить корм. В заметку добавь что надо купить корм во вторник, напомни за час"}
+	worker.handleUpdate(ctx, Update{Message: &note})
+	select {
+	case cb.Data = <-tokenCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no calendar preview for purchase reminder")
+	}
+	worker.handleUpdate(ctx, Update{Callback: cb})
+	entries, err := db.ListEntries(ctx, family.ID, "2026-12-16", "2026-12-16")
+	if err != nil || len(entries) != 2 {
+		t.Fatal(entries, err)
+	}
+	var found bool
+	for _, entry := range entries {
+		if entry.Title == "Купить корм" && entry.Notes == "надо купить корм во вторник" && entry.RemindMinutes != nil && *entry.RemindMinutes == 60 && entry.CalendarID == 0 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("lost calendar reminder", entries)
+	}
+	if after, _ := db.Shopping(ctx, family.ID); len(after[0].Items) != 0 || len(after[1].Items) != 2 {
+		t.Fatal("reminder changed shopping", after)
+	}
 	for _, action := range []string{"cancel", "expiry", "unlink"} {
 		token, err = db.SaveDraft(ctx, l.ID, calendar.EntryInput{Title: "Extra", EntryDate: "2027-01-05"})
 		if err != nil {
@@ -202,7 +273,7 @@ func TestDictation(t *testing.T) {
 			t.Fatal(action, err)
 		}
 	}
-	for i := int64(10); i < 13; i++ {
+	for i := int64(10); i < 11; i++ {
 		if err = db.ReserveAI(ctx, tg, i, 0); err != nil {
 			t.Fatal(err)
 		}

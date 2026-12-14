@@ -29,7 +29,7 @@ func (w *Worker) EnableDictation(db *store.Postgres, client ai.Client) {
 }
 
 const linkHelp = "Для диктовки откройте на сайте Настройки → Диктовка в Telegram → Подключить диктовку. Отправьте полученную команду мне в личном чате."
-const dictateHelp = "Пришлите голосовое до 30 секунд или текст с датой. Например, «Завтра в 17:00 забрать заказ, напомни за час». По умолчанию запишу в семейный календарь. Для личного скажите, например, «в календарь Работа». Аудио и текст обрабатывает Яндекс. Сохраню только после подтверждения. Отключить — /unlink."
+const dictateHelp = "Пришлите голосовое до 30 секунд или текст с датой. Например, «Завтра в 17:00 забрать заказ, напомни за час». По умолчанию запишу в семейный календарь. Для личного скажите, например, «в календарь Работа». Для покупок скажите «Надо купить молоко и хлеб» или «Надо купить хлеб для дома Дача». Аудио и текст обрабатывает Яндекс. Сохраню только после подтверждения. Отключить — /unlink."
 const disabled = "Распознавание пока выключено. Администратору нужно настроить ключ Яндекса."
 const unclear = "Не удалось однозначно разобрать заметку. Пришлите её заново с датой и одним событием. Если нужно напоминание, укажите, за сколько минут."
 const voiceLimit = "Пришлите голосовое сообщение Telegram до 30 секунд и до 1 МБ."
@@ -196,12 +196,20 @@ func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink, t
 			return "Не удалось распознать речь. Попробуйте текстом."
 		}
 	}
-	in, cost, err := a.ai.Parse(ctx, text, now, own)
-	if cost > 0 || (cost == 0 && err == nil) {
+	charge := func(cost int64) {
 		cost += int64((seconds+14)/15) * 162600
 		if a.db.ChargeAI(ctx, m.From.ID, m.ID, cost) != nil {
 			w.log.Warn("AI usage adjustment failed")
 		}
+	}
+	text = strings.TrimSpace(text)
+	if buyCommand.MatchString(text) {
+		charge(0)
+		return w.shoppingPreview(ctx, m, l, text)
+	}
+	in, cost, err := a.ai.Parse(ctx, text, now, own)
+	if cost > 0 || (cost == 0 && err == nil) {
+		charge(cost)
 	}
 	if errors.Is(err, ai.ErrFormat) {
 		w.log.Warn("AI returned invalid draft format")
@@ -228,11 +236,14 @@ func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink, t
 	if err != nil {
 		return unavailable
 	}
+	return w.sendPreview(ctx, m, token, preview(in, l, name), "✅ Создать")
+}
+func (w *Worker) sendPreview(ctx context.Context, m *Message, token, body, button string) string {
 	buttons := [][]map[string]string{
-		{{"text": "✅ Создать", "callback_data": "note:save:" + token}, {"text": "Отмена", "callback_data": "note:cancel:" + token}},
+		{{"text": button, "callback_data": "note:save:" + token}, {"text": "Отмена", "callback_data": "note:cancel:" + token}},
 		{{"text": "Изменить и отправить заново", "callback_data": "note:edit:" + token}},
 	}
-	err = w.client.call(ctx, "sendMessage", map[string]any{"chat_id": m.Chat.ID, "text": preview(in, l, name), "disable_web_page_preview": true, "reply_markup": map[string]any{"inline_keyboard": buttons}}, nil)
+	err := w.client.call(ctx, "sendMessage", map[string]any{"chat_id": m.Chat.ID, "text": body, "disable_web_page_preview": true, "reply_markup": map[string]any{"inline_keyboard": buttons}}, nil)
 	if err != nil {
 		return unavailable
 	}
@@ -302,7 +313,9 @@ func (w *Worker) finishNote(ctx context.Context, cb *Callback) {
 	}
 	entry, err := w.assistant.db.FinishDraft(ctx, cb.From.ID, token, op == "save")
 	if err != nil {
-		if errors.Is(err, calendar.ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) {
+			result = "Дом изменён или в архиве. Повторите команду."
+		} else if errors.Is(err, calendar.ErrNotFound) {
 			result = "Календарь недоступен."
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			result = unavailable
@@ -311,13 +324,18 @@ func (w *Worker) finishNote(ctx context.Context, cb *Callback) {
 	}
 	result = "Черновик отменён"
 	if op == "edit" {
-		result = "Пришлите новую версию заметки целиком голосом или текстом."
+		result = "Пришлите новую команду целиком голосом или текстом."
 	}
 	if op == "save" {
 		result = "✅ Заметка создана"
 	}
+	if entry.Shopping != nil {
+		result = "✅ Покупки добавлены"
+	}
 	msg := result
-	if op == "save" {
+	if entry.Shopping != nil {
+		msg += " · " + entry.Shopping.HomeName
+	} else if op == "save" {
 		msg += "\n" + entry.Title + " · " + entry.EntryDate + " " + entry.StartTime
 	}
 	if err := w.client.call(ctx, "editMessageText", map[string]any{"chat_id": cb.From.ID, "message_id": cb.Message.ID, "text": msg}, nil); err != nil {

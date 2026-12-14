@@ -1,3 +1,4 @@
+import { HomeSettings } from './Shopping';
 import { DictationSettings } from './DictationSettings';
 import { ServiceInvite } from './ServiceInvite';
 import { useEffect, useState } from 'react';
@@ -75,6 +76,7 @@ export function SettingsDialog({ family, userId, calendars, onClose, onFamily }:
           {invite && <div className="secret-code"><span>Код семьи</span><output>{invite}</output></div>}
         </section>
         <ServiceInvite />
+        <HomeSettings key={family.id} familyId={family.id} userId={userId} />
         <Management family={family} userId={userId} calendars={calendars} />
         <DictationSettings key={family.id} family={family} />
         <section className="telegram-settings">

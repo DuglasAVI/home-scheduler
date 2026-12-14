@@ -1,0 +1,54 @@
+.shopping-heading, .shop-tools, .shop-house, .shop-add, .house-form, .house-row, .shop-row, .shop-tabs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.shopping-heading { margin: 0; color: var(--brand); font-size: clamp(24px, 3vw, 34px); }
+.shopping-board {
+  width: min(820px, calc(100% - 24px));
+  margin: clamp(12px, 4vw, 44px) auto;
+  padding: clamp(14px, 3vw, 32px);
+  background: var(--primitive-paper);
+  box-shadow: 0 6px 22px #00302112;
+  overflow-wrap: anywhere;
+}
+.shop-tools { justify-content: space-between; margin-bottom: 24px; flex-wrap: wrap; }
+.shop-house { flex: 1 1 160px; min-width: 0; color: var(--brand); }
+.shop-house svg { flex: none; }
+.shop-house select { font-weight: 800; min-width: 0; }
+.shop-tabs { gap: 0; max-width: 100%; background: var(--surface); }
+.shop-tabs button {
+  min-height: 46px; border: 0; font-size: 15px; padding: 8px 14px;
+  color: var(--brand); background: transparent; font-weight: 750;
+}
+.shop-tabs button[aria-pressed=true] { color: white; background: var(--brand); }
+.shop-tabs b { margin-left: 4px; font-size: .9em; opacity: .8; }
+.shop-add { margin-bottom: 18px; }
+.shop-add input, .house-form input { flex: 1; min-width: 0; }
+.shop-add input { background: var(--surface); padding-inline: 12px; min-height: 48px; }
+.shop-add .primary-button { min-height: 48px; }
+.shop-row, .house-row { gap: 0; padding-block: 9px; border-bottom: 1px solid var(--line); }
+.shop-row > span, .house-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 800; }
+.shop-row > span { padding-inline: 6px; font-size: 18px; }
+.shopping-board small, .house-settings small { display: block; font-size: 14px; color: var(--muted); font-weight: 500; }
+.shopping-board > small, .house-settings > small { margin-top: 16px; }
+.shop-empty { padding-block: 44px; display: grid; justify-items: center; gap: 12px; color: var(--muted); text-align: center; }
+.shop-empty svg { color: var(--accent); }
+.house-form { margin-top: 16px; flex-wrap: wrap; }
+.house-form input { flex-basis: 210px; }
+@media (max-width: 1200px) {
+  .calendar-toolbar { align-items: flex-start; flex-direction: column; }
+  .view-actions { width: 100%; align-self: auto; justify-content: space-between; }
+}
+@media (max-width: 640px) {
+  .view-actions { flex-wrap: wrap; }
+  .view-switch { width: 100%; }
+  .view-switch button { flex: 1; padding-inline: 3px; font-size: 15px; }
+  .add-button { flex: 1 1 100%; }
+  .shop-tabs { width: 100%; }
+  .shop-tabs button { flex: auto; font-size: 14px; padding-inline: 4px; }
+  .shop-add .primary-button { padding: 10px 12px; }
+  .shop-add .primary-button span { display: none; }
+  .shop-tools { margin-bottom: 14px; }
+  .shop-row { margin-inline: -8px; }
+}

@@ -1,0 +1,126 @@
+package telegram
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/DuglasAVI/home-scheduler/internal/store"
+)
+
+var (
+	buyCommand = regexp.MustCompile(`(?i)^(?:мне |нам )?(?:(?:надо|нужно) купить|добавь (?:в (?:список )?покупок|в покупки)|запланируй покупку)(?:[\s,:.!—-]+|$)`)
+	products   = regexp.MustCompile(`(?:[,;\n]+\s*(?:и\s+)?|\s+и\s+)`)
+	decimal    = regexp.MustCompile(`([0-9]),([0-9])`)
+	homeHint   = regexp.MustCompile(`(?:^| )(?:для дома |в дом |дом |на дачу|для дачи|в квартиру|для квартиры|на участок|на даче|в квартире|на дом)`)
+)
+
+const unknownHome = "Не смог определить дом. Используйте точное название, например «Надо купить хлеб для дома Дача»."
+const missingProduct = "Назовите от 1 до 20 покупок, до 160 символов каждая."
+
+func homeForms(name string) []string {
+	forms := []string{"для дома " + name, "в дом " + name, "дом " + name, "для " + name, "в " + name, "на " + name}
+	if strings.HasSuffix(name, "а") {
+		stem := strings.TrimSuffix(name, "а")
+		forms = append(forms, "в "+stem+"у", "на "+stem+"у", "для "+stem+"и", "для "+stem+"ы")
+	}
+	if name == "дом" {
+		forms = append(forms, "для дома", "домой")
+	}
+	if name == "дача" {
+		forms = append(forms, "на даче")
+	}
+	if name == "квартира" {
+		forms = append(forms, "в квартире")
+	}
+	return forms
+}
+
+func purchaseDraft(text string, homes []store.Home) (store.ShoppingDraft, string) {
+	var d store.ShoppingDraft
+	command := buyCommand.FindString(text)
+	d.Planned = strings.HasPrefix(strings.ToLower(command), "запланируй")
+	body := strings.TrimSpace(strings.Trim(text[len(command):], " ,.:;!?—-"))
+	// Match a complete destination at either end. Prefer the longest name.
+	key := func(s string) string { return strings.ReplaceAll(strings.ToLower(s), "ё", "е") }
+	words := strings.Fields(body)
+	normalized := key(strings.Join(words, " "))
+	var dest store.Home
+	best, ambiguous := 0, false
+	content := body
+	for _, h := range homes {
+		if h.Main && best == 0 {
+			dest = h
+		}
+		for _, form := range homeForms(key(strings.Join(strings.Fields(h.Name), " "))) {
+			n := len(strings.Fields(form))
+			if n < best || n > len(words) {
+				continue
+			}
+			var rest string
+			switch {
+			case normalized == form:
+				rest = ""
+			case strings.HasSuffix(normalized, " "+form):
+				rest = strings.Join(words[:len(words)-n], " ")
+			case strings.HasPrefix(normalized, form+" "), strings.HasPrefix(normalized, form+", "), strings.HasPrefix(normalized, form+": "):
+				rest = strings.Join(words[n:], " ")
+			default:
+				continue
+			}
+			if n == best && dest.ID != h.ID {
+				ambiguous = true
+				continue
+			}
+			if n > best {
+				ambiguous = false
+			}
+			best, dest, content = n, h, strings.Trim(rest, " ,.:;!?—-")
+		}
+	}
+	if best > 0 && homeHint.MatchString(normalized) && (strings.HasPrefix(normalized, "для дома ") || strings.HasPrefix(normalized, "в дом ")) && best == 2 {
+		return d, unknownHome
+	}
+	if ambiguous || dest.ID == 0 || dest.Archived || homeHint.MatchString(key(content)) {
+		return d, unknownHome
+	}
+	d.HomeID, d.HomeName = dest.ID, dest.Name
+	// Preserve decimal quantities such as "1,5 литра".
+	if strings.ContainsRune(content, '\x00') {
+		return d, missingProduct
+	}
+	content = decimal.ReplaceAllString(content, "$1\x00$2")
+	for _, title := range products.Split(content, -1) {
+		title = strings.ReplaceAll(title, "\x00", ",")
+		title = strings.TrimSpace(title)
+		if title == "" || len(d.Titles) >= 20 || utf8.RuneCountInString(title) > 160 || strings.ContainsFunc(title, unicode.IsControl) {
+			return d, missingProduct
+		}
+		d.Titles = append(d.Titles, title)
+	}
+	return d, ""
+}
+
+func (w *Worker) shoppingPreview(ctx context.Context, m *Message, l store.DictationLink, text string) string {
+	homes, err := w.assistant.db.Shopping(ctx, l.FamilyID)
+	if err != nil {
+		return unavailable
+	}
+	d, msg := purchaseDraft(text, homes)
+	if msg != "" {
+		return msg
+	}
+	token, err := w.assistant.db.SaveShoppingDraft(ctx, l.ID, d)
+	if err != nil {
+		return unavailable
+	}
+	list := "Ближайшие"
+	if d.Planned {
+		list = "Запланированные"
+	}
+	preview := fmt.Sprintf("🛒 %s · %s\nСемья: %s\n\n• %s\n\nДобавить в покупки? Подтвердите в течение 15 минут.", d.HomeName, list, l.Family, strings.Join(d.Titles, "\n• "))
+	return w.sendPreview(ctx, m, token, preview, "✅ Добавить")
+}

@@ -62,6 +62,12 @@ func (p *Postgres) DictationUser(ctx context.Context, tg int64) (DictationLink, 
 }
 
 func (p *Postgres) SaveDraft(ctx context.Context, link int64, in calendar.EntryInput) (string, error) {
+	return p.savePayload(ctx, link, in)
+}
+func (p *Postgres) SaveShoppingDraft(ctx context.Context, link int64, d ShoppingDraft) (string, error) {
+	return p.savePayload(ctx, link, struct{ Shopping ShoppingDraft }{d})
+}
+func (p *Postgres) savePayload(ctx context.Context, link int64, in any) (string, error) {
 	token, err := nonce()
 	if err != nil {
 		return "", err
@@ -74,9 +80,14 @@ func (p *Postgres) SaveDraft(ctx context.Context, link int64, in calendar.EntryI
 	return token, err
 }
 
-// A successful confirmation consumes the draft and writes its revision in one transaction.
-func (p *Postgres) FinishDraft(ctx context.Context, tg int64, token string, save bool) (calendar.Entry, error) {
-	var e calendar.Entry
+type ConfirmedDraft struct {
+	calendar.Entry
+	Shopping *ShoppingDraft
+}
+
+// Consume and save once, atomically, even for a list of purchases.
+func (p *Postgres) FinishDraft(ctx context.Context, tg int64, token string, save bool) (ConfirmedDraft, error) {
+	var e ConfirmedDraft
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return e, err
@@ -95,14 +106,25 @@ func (p *Postgres) FinishDraft(ctx context.Context, tg int64, token string, save
 		return e, err
 	}
 	if save {
-		var in calendar.EntryInput
-		if err = json.Unmarshal(data, &in); err != nil {
+		var payload struct {
+			calendar.EntryInput
+			Shopping *ShoppingDraft
+		}
+		if err = json.Unmarshal(data, &payload); err != nil {
 			return e, err
 		}
+		if payload.Shopping != nil {
+			e.Shopping = payload.Shopping
+			if err = insertShopping(ctx, tx, family, user, *e.Shopping); err != nil {
+				return e, err
+			}
+			return e, tx.Commit()
+		}
+		in := payload.EntryInput
 		if err = calendar.ValidateEntry(&in); err != nil {
 			return e, err
 		}
-		e, err = insertEntry(ctx, tx, family, user, in)
+		e.Entry, err = insertEntry(ctx, tx, family, user, in)
 		if err != nil {
 			return e, err
 		}
