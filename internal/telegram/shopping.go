@@ -12,10 +12,12 @@ import (
 )
 
 var (
-	buyCommand = regexp.MustCompile(`(?i)^(?:мне |нам )?(?:(?:надо|нужно) купить|добавь (?:в (?:список )?покупок|в покупки)|запланируй покупку)(?:[\s,:.!—-]+|$)`)
-	products   = regexp.MustCompile(`(?:[,;\n]+\s*(?:и\s+)?|\s+и\s+)`)
-	decimal    = regexp.MustCompile(`([0-9]),([0-9])`)
-	homeHint   = regexp.MustCompile(`(?:^| )(?:для дома |в дом |дом |на дачу|для дачи|в квартиру|для квартиры|на участок|на даче|в квартире|на дом)`)
+	buyCommand = regexp.MustCompile(`(?i)^(?:пожалуйста[\s,]+)?(?:мне\s+|нам\s+)?(?:` +
+		`(?:(?:надо|нужно|необходимо|хочу|хотим)(?:\s+будет)?\s+)?купить|купи(?:те)?|давай(?:те)?\s+купим|` +
+		`добавь (?:в (?:список )?покупок|в покупки)|запланируй покупку)(?:[\s,:.!?—-]+|$)(?:пожалуйста(?:[\s,]+|$))?`)
+	products = regexp.MustCompile(`(?i)(?:[,;\n]+\s*(?:и\s+)?|\s+и\s+)`)
+	decimal  = regexp.MustCompile(`([0-9]),([0-9])`)
+	homeHint = regexp.MustCompile(`(?:^| )(?:для дома |в дом |дом |на дачу|для дачи|в квартиру|для квартиры|на участок|на даче|в квартире|на дом)`)
 )
 
 const unknownHome = "Не смог определить дом. Используйте точное название, например «Надо купить хлеб для дома Дача»."
@@ -39,10 +41,29 @@ func homeForms(name string) []string {
 	return forms
 }
 
+// Speech recognition can omit commas. Only split a run of individually
+// recognizable groceries, keeping quantities and multi-word names intact.
+var groceryWord = regexp.MustCompile(`(?i)^(?:яйца|огурцы|хлеб|батон|молоко|сыр|масло|сметана|сметану|кефир|творог|йогурт|сливки|` +
+	`помидоры|томаты|морковь|картофель|картошку|лук|чеснок|капусту|перец|зелень|яблоки|бананы|апельсины|лимоны|груши|` +
+	`рис|гречку|макароны|муку|соль|сахар|кофе|чай|сок|воду|мясо|рыбу|курицу|колбасу|сосиски|печенье|шоколад)$`)
+
+func splitGroceries(title string) []string {
+	words := strings.Fields(title)
+	if len(words) > 1 {
+		for _, word := range words {
+			if !groceryWord.MatchString(word) {
+				return []string{title}
+			}
+		}
+		return words
+	}
+	return []string{title}
+}
+
 func purchaseDraft(text string, homes []store.Home) (store.ShoppingDraft, string) {
 	var d store.ShoppingDraft
 	command := buyCommand.FindString(text)
-	d.Planned = strings.HasPrefix(strings.ToLower(command), "запланируй")
+	d.Planned = strings.Contains(strings.ToLower(command), "запланируй")
 	body := strings.TrimSpace(strings.Trim(text[len(command):], " ,.:;!?—-"))
 	// Match a complete destination at either end. Prefer the longest name.
 	key := func(s string) string { return strings.ReplaceAll(strings.ToLower(s), "ё", "е") }
@@ -96,10 +117,15 @@ func purchaseDraft(text string, homes []store.Home) (store.ShoppingDraft, string
 	for _, title := range products.Split(content, -1) {
 		title = strings.ReplaceAll(title, "\x00", ",")
 		title = strings.TrimSpace(title)
-		if title == "" || len(d.Titles) >= 20 || utf8.RuneCountInString(title) > 160 || strings.ContainsFunc(title, unicode.IsControl) {
+		if title == "" || strings.ContainsFunc(title, unicode.IsControl) {
 			return d, missingProduct
 		}
-		d.Titles = append(d.Titles, title)
+		for _, item := range splitGroceries(title) {
+			if len(d.Titles) >= 20 || utf8.RuneCountInString(item) > 160 {
+				return d, missingProduct
+			}
+			d.Titles = append(d.Titles, item)
+		}
 	}
 	return d, ""
 }

@@ -82,7 +82,7 @@ func TestDictation(t *testing.T) {
 						}
 					}
 				} else if strings.Contains(body.Text, "🛒") {
-					if !strings.Contains(body.Text, "Дача · Ближайшие") || !strings.Contains(body.Text, "• хлеб") {
+					if !strings.Contains(body.Text, "Дача · Ближайшие") || !strings.Contains(body.Text, "• яйца\n• огурцы\n• хлеб") {
 						t.Error(body.Text)
 					}
 				} else if strings.Contains(body.Text, "груминг") {
@@ -117,7 +117,7 @@ func TestDictation(t *testing.T) {
 				body = `{"result":"Поставь напоминание на среду записать собаку на груминг во вторник, напомни за час"}`
 			}
 			if speechCalls.Load() == 3 {
-				body = `{"result":"Надо купить хлеб и молоко"}`
+				body = `{"result":"Купить яйца огурцы и хлеб"}`
 			}
 		case "ai.api.cloud.yandex.net":
 			if strings.Contains(string(data), "купить корм") {
@@ -226,7 +226,7 @@ func TestDictation(t *testing.T) {
 	}
 	worker.handleUpdate(ctx, Update{Callback: cb})
 	worker.handleUpdate(ctx, Update{Callback: cb})
-	if after, _ := db.Shopping(ctx, family.ID); len(after[1].Items) != 2 || len(after[0].Items) != 0 || after[1].Items[0].Title != "хлеб" {
+	if after, _ := db.Shopping(ctx, family.ID); len(after[1].Items) != 3 || len(after[0].Items) != 0 || after[1].Items[0].Title != "яйца" || after[1].Items[1].Title != "огурцы" || after[1].Items[2].Title != "хлеб" {
 		t.Fatal(after)
 	}
 	note := Message{From: m.From, Chat: m.Chat, ID: 6, Text: "Поставь напоминание на среду купить корм. В заметку добавь что надо купить корм во вторник, напомни за час"}
@@ -250,7 +250,7 @@ func TestDictation(t *testing.T) {
 	if !found {
 		t.Fatal("lost calendar reminder", entries)
 	}
-	if after, _ := db.Shopping(ctx, family.ID); len(after[0].Items) != 0 || len(after[1].Items) != 2 {
+	if after, _ := db.Shopping(ctx, family.ID); len(after[0].Items) != 0 || len(after[1].Items) != 3 {
 		t.Fatal("reminder changed shopping", after)
 	}
 	for _, action := range []string{"cancel", "expiry", "unlink"} {
