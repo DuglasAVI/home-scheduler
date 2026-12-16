@@ -273,6 +273,16 @@ func (p *Postgres) UpdateEntry(ctx context.Context, familyID, entryID, userID in
 	if err := claimOperation(ctx, tx, userID); err != nil {
 		return calendar.Entry{}, err
 	}
+	updated, err := updateEntry(ctx, tx, familyID, entryID, userID, in)
+	if err != nil {
+		return calendar.Entry{}, err
+	}
+	return updated, tx.Commit()
+}
+
+// Telegram must consume the confirmation and apply the same versioned
+// calendar operation as the web client in a single transaction.
+func updateEntry(ctx context.Context, tx *sql.Tx, familyID, entryID, userID int64, in calendar.EntryInput) (calendar.Entry, error) {
 	old, err := getEntry(ctx, tx, entryID, true)
 	if err != nil {
 		return calendar.Entry{}, err
@@ -313,7 +323,7 @@ func (p *Postgres) UpdateEntry(ctx context.Context, familyID, entryID, userID in
 		 VALUES ($1,$2,$3,'update',$4,$5)`, entryID, familyID, userID, entryJSON(old), entryJSON(updated)); err != nil {
 		return calendar.Entry{}, err
 	}
-	return updated, tx.Commit()
+	return updated, nil
 }
 
 func (p *Postgres) DeleteEntry(ctx context.Context, familyID, entryID, userID int64, version int, occurrence string) error {

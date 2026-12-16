@@ -32,7 +32,7 @@ func (w *Worker) EnableDictation(db *store.Postgres, client ai.Client) {
 }
 
 const linkHelp = "Для диктовки откройте на сайте Настройки → Диктовка в Telegram → Подключить диктовку. Отправьте полученную команду мне в личном чате."
-const dictateHelp = "Пришлите голосовое до 30 секунд или текст с датой. Например, «Завтра в 17:00 забрать заказ, напомни за час». По умолчанию запишу в семейный календарь. Для личного скажите, например, «в календарь Работа». Для покупок скажите «Надо купить молоко и хлеб» или «Надо купить хлеб для дома Дача». Для отдельного списка добавьте «в категорию Новый год». Аудио и текст обрабатывает Яндекс. Сохраню только после подтверждения. Отключить — /unlink."
+const dictateHelp = "Пришлите голосовое до 30 секунд или текст с датой. Например, «Завтра в 17:00 забрать заказ, напомни за час». По умолчанию запишу в семейный календарь. Для личного скажите, например, «в календарь Работа».\n\nЧтобы изменить запись, напишите «Измени запись к логопеду на завтра, новое время 15:00».\n\nДля покупок укажите название своего дома, например «Купить в Город воду и бананы» или «Запланировать купить в Прио диван». Для отдельного списка добавьте «в категорию Новый год».\n\nДля распознавания речи и создания заметок используется Яндекс. Сохраню только после подтверждения. Отключить — /unlink."
 const disabled = "Распознавание пока выключено. Администратору нужно настроить ключ Яндекса."
 const unclear = "Не удалось однозначно разобрать заметку. Пришлите её заново с датой и одним событием. Если нужно напоминание, укажите, за сколько минут."
 const voiceLimit = "Пришлите голосовое сообщение Telegram до 30 секунд и до 1 МБ."
@@ -101,7 +101,7 @@ func (w *Worker) personal(ctx context.Context, m *Message) bool {
 		send(unavailable)
 		return true
 	}
-	if !a.ai.Ready() {
+	if !a.ai.Ready() && (m.Voice != nil || (!buyCommand.MatchString(text) && !changeCommand.MatchString(text))) {
 		send(disabled)
 		return true
 	}
@@ -206,6 +206,10 @@ func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink, t
 		}
 	}
 	text = strings.TrimSpace(text)
+	if changeCommand.MatchString(text) {
+		charge(0)
+		return w.changePreview(ctx, m, l, text, now, own)
+	}
 	if buyCommand.MatchString(text) {
 		charge(0)
 		return w.shoppingPreview(ctx, m, l, text)
@@ -239,15 +243,15 @@ func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink, t
 	if err != nil {
 		return unavailable
 	}
-	return w.sendPreview(ctx, m, token, preview(in, l, name), "✅ Создать")
+	return w.sendPreview(ctx, m, token, preview(in, l, name), "✅ Создать", true)
 }
-func (w *Worker) sendPreview(ctx context.Context, m *Message, token, body, button string) string {
+func (w *Worker) sendPreview(ctx context.Context, m *Message, token, body, button string, allowEditor bool) string {
 	buttons := [][]map[string]any{
 		{{"text": button, "callback_data": "note:save:" + token}, {"text": "Отмена", "callback_data": "note:cancel:" + token}},
 		{{"text": "Передиктовать", "callback_data": "note:edit:" + token}},
 	}
 	var handle string
-	if u, err := url.Parse(strings.TrimSpace(w.publicURL)); err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && w.botID > 0 && w.assistant != nil {
+	if u, err := url.Parse(strings.TrimSpace(w.publicURL)); allowEditor && err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && w.botID > 0 && w.assistant != nil {
 		var random [16]byte
 		if _, err = rand.Read(random[:]); err != nil {
 			return unavailable
@@ -333,8 +337,10 @@ func (w *Worker) finishNote(ctx context.Context, cb *Callback) {
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			result = "Дом или категория больше недоступны. Повторите команду."
+		} else if errors.Is(err, calendar.ErrConflict) {
+			result = "Запись уже изменилась. Отправьте команду заново."
 		} else if errors.Is(err, calendar.ErrNotFound) {
-			result = "Календарь недоступен."
+			result = "Запись или календарь недоступны."
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			result = unavailable
 		}
@@ -346,6 +352,9 @@ func (w *Worker) finishNote(ctx context.Context, cb *Callback) {
 	}
 	if op == "save" {
 		result = "✅ Заметка создана"
+		if entry.Changed {
+			result = "✅ Заметка изменена"
+		}
 	}
 	if entry.Shopping != nil {
 		result = "✅ Покупки добавлены"

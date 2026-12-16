@@ -81,6 +81,30 @@ func TestPlannedPurchaseInNamedHome(t *testing.T) {
 	}
 }
 
+func TestPurchaseDestinationBeforeProducts(t *testing.T) {
+	homes := []store.Home{{ID: 1, Name: "Дом", Main: true}, {ID: 2, Name: "Город"}, {ID: 3, Name: "Прио"}}
+	for _, tc := range []struct {
+		text    string
+		home    int64
+		planned bool
+		items   string
+	}{
+		{"купить в город воду и бананы", 2, false, "воду|бананы"},
+		{"запланировать купить в Прио диван", 3, true, "диван"},
+		{"Запланируй купить в ПРИО: диван и кресло.", 3, true, "диван|кресло"},
+	} {
+		d, _, fallback, msg := shoppingDraft(tc.text, homes, nil)
+		if !buyCommand.MatchString(tc.text) || msg != "" || fallback || d.HomeID != tc.home || d.Planned != tc.planned || strings.Join(d.Titles, "|") != tc.items {
+			t.Errorf("%s: %+v %s", tc.text, d, msg)
+		}
+	}
+	for _, text := range []string{"купить в Прио диван", "запланировать купить в город воду"} {
+		if _, _, _, msg := shoppingDraft(text, homes[:1], nil); msg != unknownHome {
+			t.Errorf("unknown destination fell back to the main home: %s", text)
+		}
+	}
+}
+
 func TestSpokenCategories(t *testing.T) {
 	homes := []store.Home{{ID: 1, Name: "Город", Main: true}, {ID: 2, Name: "Дача"}}
 	cats := []store.ShoppingCategory{{ID: 7, Name: "Новый год"}, {ID: 8, Name: "Приезд гостей"}}

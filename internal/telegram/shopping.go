@@ -14,7 +14,7 @@ import (
 var (
 	buyCommand = regexp.MustCompile(`(?i)^(?:пожалуйста[\s,]+)?(?:мне\s+|нам\s+)?(?:` +
 		`(?:(?:надо|нужно|необходимо|хочу|хотим)(?:\s+будет)?\s+)?купить|купи(?:те)?|давай(?:те)?\s+купим|` +
-		`добавь (?:в (?:список )?покупок|в покупки)|(?:(?:надо|нужно|необходимо)\s+)?запланир(?:уй(?:те)?|овать)[\s,]+п[оу]купк[уи])(?:[\s,:.!?—-]+|$)(?:пожалуйста(?:[\s,]+|$))?`)
+		`добавь (?:в (?:список )?покупок|в покупки)|(?:(?:надо|нужно|необходимо)\s+)?запланир(?:уй(?:те)?|овать)[\s,]+(?:п[оу]купк[уи]|купить))(?:[\s,:.!?—-]+|$)(?:пожалуйста(?:[\s,]+|$))?`)
 	products = regexp.MustCompile(`(?i)(?:[,;\n]+\s*(?:и\s+)?|\s+и\s+)`)
 	decimal  = regexp.MustCompile(`([0-9]),([0-9])`)
 	homeHint = regexp.MustCompile(`(?:^| )(?:для дома |в дом |дом |на дачу|для дачи|в квартиру|для квартиры|на участок|на даче|в квартире|на дом)`)
@@ -129,7 +129,7 @@ func purchaseDraft(text string, homes []store.Home) (store.ShoppingDraft, string
 	if best > 0 && homeHint.MatchString(normalized) && (strings.HasPrefix(normalized, "для дома ") || strings.HasPrefix(normalized, "в дом ")) && best == 2 {
 		return d, unknownHome
 	}
-	if ambiguous || dest.ID == 0 || dest.Archived || homeHint.MatchString(key(content)) {
+	if ambiguous || dest.ID == 0 || dest.Archived || homeHint.MatchString(key(content)) || strings.HasPrefix(key(content), "в ") {
 		return d, unknownHome
 	}
 	d.HomeID, d.HomeName = dest.ID, dest.Name
@@ -290,5 +290,5 @@ func (w *Worker) shoppingPreview(ctx context.Context, m *Message, l store.Dictat
 	if fallback {
 		preview = "Категория не найдена. Выбраны «Ближайшие».\n\n" + preview
 	}
-	return w.sendPreview(ctx, m, token, preview, "✅ Добавить")
+	return w.sendPreview(ctx, m, token, preview, "✅ Добавить", true)
 }

@@ -67,6 +67,16 @@ func (p *Postgres) SaveDraft(ctx context.Context, link int64, in calendar.EntryI
 func (p *Postgres) SaveShoppingDraft(ctx context.Context, link int64, d ShoppingDraft) (string, error) {
 	return p.savePayload(ctx, link, struct{ Shopping ShoppingDraft }{d})
 }
+
+type entryChange struct {
+	ID    int64
+	Input calendar.EntryInput
+}
+
+func (p *Postgres) SaveChangeDraft(ctx context.Context, link, entry int64, in calendar.EntryInput) (string, error) {
+	return p.savePayload(ctx, link, struct{ Change entryChange }{entryChange{entry, in}})
+}
+
 func (p *Postgres) savePayload(ctx context.Context, link int64, in any) (string, error) {
 	token, err := nonce()
 	if err != nil {
@@ -83,6 +93,7 @@ func (p *Postgres) savePayload(ctx context.Context, link int64, in any) (string,
 type ConfirmedDraft struct {
 	calendar.Entry
 	Shopping *ShoppingDraft
+	Changed  bool
 }
 
 // Consume and save once, atomically, even for a list of purchases.
@@ -109,6 +120,7 @@ func (p *Postgres) FinishDraft(ctx context.Context, tg int64, token string, save
 		var payload struct {
 			calendar.EntryInput
 			Shopping *ShoppingDraft
+			Change   *entryChange
 		}
 		if err = json.Unmarshal(data, &payload); err != nil {
 			return e, err
@@ -121,10 +133,29 @@ func (p *Postgres) FinishDraft(ctx context.Context, tg int64, token string, save
 			return e, tx.Commit()
 		}
 		in := payload.EntryInput
+		if payload.Change != nil {
+			in = payload.Change.Input
+		}
 		if err = calendar.ValidateEntry(&in); err != nil {
 			return e, err
 		}
-		e.Entry, err = insertEntry(ctx, tx, family, user, in)
+		if change := payload.Change; change != nil {
+			if in.CalendarID != 0 {
+				var allowed bool
+				err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM member_calendars
+ WHERE id=$1 AND family_id=$2 AND owner_id=$3 AND state='active' FOR SHARE)`, in.CalendarID, family, user).Scan(&allowed)
+				if err != nil {
+					return e, err
+				}
+				if !allowed {
+					return e, calendar.ErrNotFound
+				}
+			}
+			e.Entry, err = updateEntry(ctx, tx, family, change.ID, user, in)
+			e.Changed = true
+		} else {
+			e.Entry, err = insertEntry(ctx, tx, family, user, in)
+		}
 		if err != nil {
 			return e, err
 		}
