@@ -65,6 +65,10 @@ input[type='checkbox'] { width: 22px; min-height: 22px; accent-color: var(--bran
 
 .loading-page { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--brand); color: var(--primitive-cream); font-size: 20px; }
 .app-shell { min-height: 100dvh; padding-bottom: max(24px, env(safe-area-inset-bottom)); background: var(--metal); }
+.sync-status { background: #fff3cc; color: #564011; padding: 6px 16px; font-size: 14px; overflow-wrap: anywhere; }
+.sync-status > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 12px; }
+.sync-status details { margin: 6px auto; max-width: 760px; white-space: pre-wrap; }
+.sync-status summary { cursor: pointer; font-weight: 700; }
 .app-shell.bg-cream { background: var(--surface); }
 .app-shell.bg-sage { background: var(--brand); }
 .app-shell.bg-sage .calendar-header, .app-shell.bg-sage .calendar-board { background: var(--surface); }
@@ -124,6 +128,17 @@ input[type='checkbox'] { width: 22px; min-height: 22px; accent-color: var(--bran
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; border-bottom: 1px solid var(--line); }
 .dialog-heading h2 { overflow-wrap: anywhere; margin: 0; font-size: 30px; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.date-control, .date-nav { display: flex; align-items: center; justify-content: space-between; }
+.date-control input { min-width: 0; }
+.date-panel { margin-top: 6px; padding: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--brand); }
+.date-nav strong { text-transform: capitalize; }
+.date-days, .date-weekdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; }
+.date-weekdays { padding-block: 4px; font-size: 13px; font-weight: 800; }
+.date-days button { min-height: 38px; padding: 0; font-size: 15px; border: 0; background: transparent; color: var(--text); border-radius: 6px; }
+.date-days .adjacent { color: var(--muted); font-weight: 300; }
+.date-days button:disabled { cursor: default; opacity: .35; }
+.date-days button:hover:enabled { background: var(--line); }
+.date-days button[aria-pressed=true]:enabled { background: var(--brand); color: white; }
 .color-picker { margin: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 12px; padding: 0; border: 0; }
 .color-picker legend { margin-bottom: 8px; color: var(--brand); font-size: 13px; font-weight: 800; }
 .color-picker button { display: grid; place-items: center; color: var(--brand); border-radius: 6px; width: 44px; height: 44px; border: 2px solid transparent; }
@@ -188,7 +203,8 @@ input[type='checkbox'] { width: 22px; min-height: 22px; accent-color: var(--bran
 
 .sticker-author, .entry-byline { font-size: 13px; font-weight: 750; overflow-wrap: anywhere; }
 .sticker-author { margin-top: auto; color: var(--brand); }
-.entry-byline { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); }
+.entry-byline { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); }
+.entry-byline .text-button { margin-left: auto; font-size: 15px; }
 .month-cell .sticker-author { font-size: 11px; }
 .month-cell .sticker-author > span { display: none; }
 .month-cell .sticker-meta { flex-wrap: wrap; }
@@ -263,6 +279,8 @@ input[type='checkbox'] { width: 22px; min-height: 22px; accent-color: var(--bran
 .drag-grip { display: none; touch-action: none; }
 .moving { pointer-events: none; opacity: .48; }
 .drop-date { outline: 3px dashed var(--brand); outline-offset: -4px; background: #d8edc2 !important; }
+.copy-date, .copy-date * { cursor: copy !important; }
+.copy-date { outline-style: solid; background: #c3ecdf !important; }
 @media (any-pointer: coarse) {
   .drag-grip { display: block; width: 30px; height: 32px; padding: 4px; color: var(--muted); }
   .week-column .drag-grip { position: absolute; top: 4px; right: 4px; }

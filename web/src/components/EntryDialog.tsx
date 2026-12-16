@@ -1,5 +1,7 @@
 import { useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { Controller, useForm } from 'react-hook-form';
+import { addDays, differenceInCalendarDays, parseISO } from 'date-fns';
+import { Copy } from 'lucide-react';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { api } from '../lib/api';
@@ -7,14 +9,16 @@ import { isoDate } from '../lib/dates';
 import type { Entry, EntryInput, Revision, MemberCalendar } from '../lib/types';
 import { calendarLabel } from './CalendarFilters';
 import { Dialog } from './Dialog';
+import { useSession } from './Session';
+import { DateField, validDate } from './DateField';
 
 const schema = z.object({
   title: z.string().trim().min(1, 'Введите название').max(160),
   notes: z.string().max(5000),
-  entryDate: z.string().min(10),
+  entryDate: z.string(),
   endDate: z.string(),
   calendarId: z.number(),
-  startTime: z.string(),
+  startTime: z.string().regex(/^(?:([01]\d|2[0-3]):[0-5]\d)?$/, 'Введите время от 00:00 до 23:59'),
 });
 type Fields = z.infer<typeof schema>;
 
@@ -26,14 +30,17 @@ type Props = {
   entry?: Entry;
   initialDate: Date;
   onClose: () => void;
-  onSave: (input: EntryInput) => Promise<void>;
+  onSave: (input: EntryInput, copy: boolean) => Promise<void>;
   onDelete?: (occurrence?: string) => Promise<void>;
 };
 
-export function EntryDialog({ familyId, timezone, calendars, defaultCalendarId, entry, initialDate, onClose, onSave, onDelete }: Props) {
+export function EntryDialog({ familyId, timezone, calendars, defaultCalendarId, entry: source, initialDate, onClose, onSave, onDelete }: Props) {
+  const { offline } = useSession();
+  const [copy, setCopy] = useState(false);
+  const entry = copy ? undefined : source;
   const [error, setError] = useState('');
   const [history, setHistory] = useState<Revision[] | null>(null);
-  const { register, handleSubmit, watch, setValue, formState } = useForm<Fields>({
+  const { control, register, handleSubmit, watch, setValue, formState } = useForm<Fields>({
     resolver: zodResolver(schema),
     defaultValues: entry ? {
       calendarId: entry.calendarId, endDate: entry.endDate === entry.entryDate ? '' : entry.endDate,
@@ -52,10 +59,31 @@ export function EntryDialog({ familyId, timezone, calendars, defaultCalendarId, 
   const [custom, setCustom] = useState(minutes !== null && !preset.includes(minutes));
   const calendarId = watch('calendarId');
   const selectedColor = calendars.find(c => c.id === calendarId)?.color;
+  const start = watch('entryDate');
+  const end = watch('endDate');
+  const [duration, setDuration] = useState(0);
+  const beginCopy = () => {
+    setCopy(true);
+    setError('');
+    setSingle(false);
+    setRepeat('none');
+    setUntil('');
+    setDays([]);
+    if (validDate(start) && validDate(end)) setDuration(differenceInCalendarDays(parseISO(end), parseISO(start)));
+  };
 
   const submit = handleSubmit(async (fields) => {
     setError('');
     try {
+      const last = !single && repeat !== 'none' ? until : '';
+      if (!validDate(fields.entryDate) || (fields.endDate && !validDate(fields.endDate)) || (last && !validDate(last))) {
+        setError('Введите дату в формате ГГГГ-ММ-ДД');
+        return;
+      }
+      if ((fields.endDate && fields.endDate < fields.entryDate) || (last && last < fields.entryDate)) {
+        setError('Дата окончания не может быть раньше начала');
+        return;
+      }
       if (!single && repeat === 'weekly' && !days.length) {
         setError('Выберите дни недели');
         return;
@@ -64,7 +92,7 @@ export function EntryDialog({ familyId, timezone, calendars, defaultCalendarId, 
         occurrence: single ? entry?.entryDate : undefined,
         repeat: single ? 'none' : repeat,
         weekdays: !single && repeat === 'weekly' ? days : undefined,
-        until: !single && repeat !== 'none' ? until : '', endDate: fields.endDate || fields.entryDate, version: entry?.version ?? 1 });
+        until: last, endDate: fields.endDate || fields.entryDate, version: entry?.version ?? 1 }, copy);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Не удалось сохранить');
     }
@@ -72,16 +100,21 @@ export function EntryDialog({ familyId, timezone, calendars, defaultCalendarId, 
 
   const loadHistory = async () => {
     if (!entry) return;
-    const result = await api<{ revisions: Revision[] }>(`/api/families/${familyId}/entries/${entry.id}/history`);
-    setHistory(result.revisions);
+    try {
+      const result = await api<{ revisions: Revision[] }>(`/api/families/${familyId}/entries/${entry.id}/history`);
+      setHistory(result.revisions);
+    } catch { setError('Не удалось загрузить историю. Проверьте соединение.'); }
   };
 
   return (
-    <Dialog title={entry ? 'Изменить стикер' : 'Новый стикер'} onClose={onClose}>
+    <Dialog title={copy ? 'Копия стикера' : entry ? 'Изменить стикер' : 'Новый стикер'} onClose={onClose}>
       <form onSubmit={submit} className="entry-form">
         {entry && <div className="entry-byline">
           <span>Автор · <strong>{entry.createdBy}</strong></span>
           {entry.version > 1 && <span>Последнее изменение · <strong>{entry.updatedBy}</strong></span>}
+          <button type="button" className="text-button" disabled={formState.isSubmitting} onClick={beginCopy}>
+            <Copy size={17}/>Создать копию
+          </button>
         </div>}
         {entry?.seriesStart && <label>Изменить или удалить<select value={single ? 'one' : 'all'} onChange={event => {
           const one = event.target.value === 'one';
@@ -94,19 +127,34 @@ export function EntryDialog({ familyId, timezone, calendars, defaultCalendarId, 
         <label>Название<input autoFocus maxLength={160} {...register('title')} placeholder="Например, купить продукты" /></label>
         {formState.errors.title && <span className="field-error">{formState.errors.title.message}</span>}
         <div className="form-grid">
-          <label>Начало<input type="date" {...register('entryDate')} required /></label>
-          <label>До (включительно)<input type="date" min={watch('entryDate')} {...register('endDate')} /></label>
+          <DateField label="Начало" pickerLabel="Выбрать дату начала" value={start} required onChange={date => {
+            setValue('entryDate', date);
+            if (copy && duration > 0 && validDate(date)) setValue('endDate', isoDate(addDays(parseISO(date), duration)));
+          }}/>
+          <DateField label="До (включительно)" pickerLabel="Выбрать дату окончания" min={start} value={end} onChange={date => {
+            setValue('endDate', date);
+            if (copy) setDuration(validDate(start) && validDate(date) ? differenceInCalendarDays(parseISO(date), parseISO(start)) : 0);
+          }}/>
           <label>Календарь<select style={{ borderLeft: '8px solid ' + (selectedColor ?? 'transparent') }} {...register('calendarId', { valueAsNumber: true })}>
             {calendars.map(c => <option key={c.id} value={c.id}>{calendarLabel(c)}</option>)}
             {entry && !calendars.some(c => c.id === entry.calendarId) && <option value={entry.calendarId}>Календарь участника</option>}
           </select></label>
-          <label>Время<input type="time" {...register('startTime')} /></label>
+          <div>
+            <label>Время<Controller control={control} name="startTime" render={({ field }) =>
+              <input {...field} type="text" inputMode="numeric" placeholder="ЧЧ:ММ" autoComplete="off" maxLength={5}
+                aria-invalid={!!formState.errors.startTime} onChange={event => {
+                  const raw = event.target.value;
+                  field.onChange(raw.replace(/^(\d{2})(\d{1,2})$/, '$1:$2').replace(/^(\d):/, '0$1:'));
+                }}/>
+            }/></label>
+            {formState.errors.startTime && <span className="field-error" role="alert">{formState.errors.startTime.message}</span>}
+          </div>
           {!single && <label>Повторять<select value={repeat} onChange={event => setRepeat(event.target.value)}>
             <option value="none">Не повторять</option><option value="daily">Каждый день</option>
             <option value="weekdays">По будням</option><option value="weekly">По дням недели</option>
             <option value="monthly">Каждый месяц</option><option value="yearly">Каждый год</option>
           </select></label>}
-          {!single && repeat !== 'none' && <label>Последний повтор до<input type="date" min={watch('entryDate')} value={until} onChange={event => setUntil(event.target.value)} /></label>}
+          {!single && repeat !== 'none' && <DateField label="Последний повтор до" pickerLabel="Выбрать дату последнего повтора" min={start} value={until} onChange={setUntil}/>}
         </div>
         {!single && repeat === 'weekly' && <div className="repeat-days">{['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].map((day,i) =>
           <button type="button" key={day} aria-pressed={days.includes(i+1)} onClick={() => setDays(days.includes(i+1) ? days.filter(d => d !== i+1) : [...days,i+1])}>{day}</button>)}</div>}
@@ -137,7 +185,7 @@ export function EntryDialog({ familyId, timezone, calendars, defaultCalendarId, 
           <button className="primary-button" disabled={formState.isSubmitting}>{formState.isSubmitting ? 'Сохраняем…' : 'Сохранить'}</button>
         </div>
       </form>
-      {entry && <section className="history-section">
+      {entry && entry.id > 0 && !offline && <section className="history-section">
         <button className="text-button" onClick={loadHistory}>{history ? 'Обновить историю' : 'Показать историю изменений'}</button>
         {history && <div className="history-list">
           {history.map((revision) => <div key={revision.id}>

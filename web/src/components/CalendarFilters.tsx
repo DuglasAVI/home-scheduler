@@ -5,6 +5,8 @@ import { Plus, Pencil } from 'lucide-react';
 import { api, jsonOptions } from '../lib/api';
 import type { MemberCalendar } from '../lib/types';
 import { Dialog } from './Dialog';
+import { snapshot } from '../lib/snapshots';
+import { useSession } from './Session';
 
 const shared = { state: "active", id: 0, name: 'Семейный', owner: '', ownerId: 0 };
 export function calendarLabel(c: MemberCalendar) {
@@ -23,9 +25,8 @@ export function useCalendars(userId?: number, familyId?: number, familyColor = '
   const key = ['calendars', userId, familyId];
   const path = '/api/families/' + familyId + '/calendars';
   const query = useQuery({
-    queryKey: key,
+    ...snapshot<{ calendars: MemberCalendar[] }>(key, path),
     enabled: Boolean(userId && familyId),
-    queryFn: () => api<{ calendars: MemberCalendar[] }>(path),
     refetchInterval: 30_000,
   });
   const storageKey = 'scheduler:hidden:' + userId + ':' + familyId;
@@ -53,6 +54,7 @@ export function useCalendars(userId?: number, familyId?: number, familyColor = '
 }
 
 export function CalendarFilters({ userId, updateCalendar, calendars, hidden, toggle, create, error }: ReturnType<typeof useCalendars>) {
+  const { offline } = useSession();
   const [editing, setEditing] = useState<MemberCalendar | 'new' | null>(null);
   const [color, setColor] = useState('');
   function open(target: MemberCalendar | 'new') {
@@ -68,11 +70,11 @@ export function CalendarFilters({ userId, updateCalendar, calendars, hidden, tog
         <input type="checkbox" checked={!hidden.includes(c.id)} onChange={event => toggle(c.id, event.target.checked)} />
         {calendarLabel(c)}
       </label>
-      {c.ownerId === userId && <button className="icon-button" title="Изменить название и цвет" aria-label={'Изменить календарь ' + c.name}
+      {!offline && c.ownerId === userId && <button className="icon-button" title="Изменить название и цвет" aria-label={'Изменить календарь ' + c.name}
         onClick={() => open(c)}><Pencil size={16} /></button>}
     </div>)}
-    <button className="text-button" onClick={() => open('new')}><Plus size={16}/>Личный календарь</button>
-    {error && <span role="alert">Не удалось загрузить список календарей</span>}
+    {!offline && <button className="text-button" onClick={() => open('new')}><Plus size={16}/>Личный календарь</button>}
+    {!offline && error && <span role="alert">Не удалось загрузить список календарей</span>}
     {editing && <Dialog title={editing === 'new' ? 'Новый личный календарь' : 'Изменить календарь «' + editing.name + '»'} onClose={() => setEditing(null)}>
       <p>{editing === 'new' ? 'Все участники этой семьи смогут видеть, добавлять и менять записи.' : 'Название и цвет видны всей семье. Все записи сохранятся.'}</p>
       <form className="entry-form" onSubmit={async event => {

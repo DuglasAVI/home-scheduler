@@ -1,0 +1,85 @@
+//go:build integration
+
+package httpapi
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/DuglasAVI/home-scheduler/internal/auth"
+	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+	"github.com/DuglasAVI/home-scheduler/internal/testdb"
+)
+
+func TestOfflineReplay(t *testing.T) {
+	db, _ := testdb.New(t)
+	server := httptest.NewServer(New(auth.NewService(db), calendar.NewService(db), db, nil, false))
+	defer server.Close()
+	c := newTestClient(t, server.URL)
+	user := registerUser(t, db, c, "OfflineReplay")
+	f := createFamily(t, c, "Offline")
+	base := "/api/families/" + id(f.ID)
+	send := func(method, path, body string, key int, owner int64, want int) {
+		t.Helper()
+		req, err := http.NewRequest(method, server.URL+base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Scheduler-User", id(owner))
+		req.Header.Set("Idempotency-Key", fmt.Sprintf("00000000-0000-4000-8000-%012d", key))
+		res, err := c.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("%s %s: got %d, want %d", method, path, res.StatusCode, want)
+		}
+	}
+	body := `{"title":"Local","entryDate":"2026-12-16","version":1}`
+	send("POST", "/entries", body, 1, user.ID+1, 401)
+	send("POST", "/entries", body, 1, user.ID, 201)
+	send("POST", "/entries", body, 1, user.ID, 204)
+	send("POST", "/entries", strings.Replace(body, "Local", "Other", 1), 1, user.ID, 409)
+	var entry, home int64
+	if err := db.DB().QueryRow("SELECT min(id) FROM entries WHERE family_id=$1 HAVING count(*)=1", f.ID).Scan(&entry); err != nil {
+		t.Fatal(err)
+	}
+	path := "/entries/" + id(entry)
+	send("PUT", path, body, 2, user.ID, 200)
+	send("PUT", path, body, 2, user.ID, 204)
+	send("PUT", path, body, 3, user.ID, 409)
+	send("DELETE", path+"?version=2", "", 3, user.ID, 200)
+	send("DELETE", path+"?version=2", "", 3, user.ID, 204)
+	if err := db.DB().QueryRow("SELECT id FROM homes WHERE family_id=$1", f.ID).Scan(&home); err != nil {
+		t.Fatal(err)
+	}
+	path = "/homes/" + id(home) + "/items"
+	for i := 0; i < 2; i++ {
+		send("POST", path, `{"title":"Milk"}`, 4, user.ID, 204)
+	}
+	var item int64
+	if err := db.DB().QueryRow("SELECT min(id) FROM shopping_items WHERE home_id=$1 HAVING count(*)=1", home).Scan(&item); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		send("DELETE", path+"/"+id(item)+"/1", "", 5, user.ID, 204)
+	}
+}
+
+func TestSessionDatabaseFailureDoesNotSignOut(t *testing.T) {
+	db, _ := testdb.New(t)
+	server := httptest.NewServer(New(auth.NewService(db), calendar.NewService(db), db, nil, false))
+	defer server.Close()
+	c := newTestClient(t, server.URL)
+	registerUser(t, db, c, "SessionStorageFailure")
+	c.call("GET", "/api/me", nil, nil, 200)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.call("GET", "/api/me", nil, nil, 500)
+	c.call("GET", "/api/families", nil, nil, 500)
+}

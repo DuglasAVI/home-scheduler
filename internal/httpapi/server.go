@@ -1,12 +1,16 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -98,6 +102,8 @@ func (s *Server) routes() {
 	}
 }
 
+var operationID = regexp.MustCompile(`^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$`)
+
 func (s *Server) require(next func(http.ResponseWriter, *http.Request, auth.User)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(sessionCookie)
@@ -107,10 +113,34 @@ func (s *Server) require(next func(http.ResponseWriter, *http.Request, auth.User
 		}
 		user, err := s.auth.ResolveSession(r.Context(), cookie.Value)
 		if err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				s.serviceError(w, err)
+				return
+			}
 			writeError(w, http.StatusUnauthorized, "сессия недействительна")
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), userKey, user)), user)
+		ctx := context.WithValue(r.Context(), userKey, user)
+		owner := r.Header.Get("X-Scheduler-User")
+		if owner != "" && owner != strconv.FormatInt(user.ID, 10) {
+			writeError(w, http.StatusUnauthorized, "аккаунт изменился")
+			return
+		}
+		if key := r.Header.Get("Idempotency-Key"); key != "" {
+			if owner == "" || !operationID.MatchString(key) {
+				writeError(w, http.StatusBadRequest, "некорректный ключ операции")
+				return
+			}
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "не удалось прочитать запрос")
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			hash := sha256.Sum256(append([]byte(r.Method+" "+r.URL.RequestURI()+"\n"), body...))
+			ctx = store.WithOperation(ctx, key, hash)
+		}
+		next(w, r.WithContext(ctx), user)
 	})
 }
 
@@ -143,6 +173,8 @@ func writeError(w http.ResponseWriter, status int, message string) {
 
 func (s *Server) serviceError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, store.ErrAlreadyApplied):
+		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		writeError(w, http.StatusUnauthorized, err.Error())
 	case errors.Is(err, auth.ErrUsernameTaken):

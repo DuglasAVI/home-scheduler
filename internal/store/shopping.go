@@ -81,6 +81,9 @@ func (p *Postgres) ChangePurchase(ctx context.Context, family, home, user int64,
 		return err
 	}
 	defer tx.Rollback()
+	if err := claimOperation(ctx, tx, user); err != nil {
+		return err
+	}
 	err = tx.QueryRowContext(ctx, `SELECT id FROM homes WHERE family_id=$1 AND id=$2 AND NOT archived FOR SHARE`, family, home).Scan(&home)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound

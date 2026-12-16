@@ -1,0 +1,145 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { CloudOff, RefreshCw } from 'lucide-react';
+import { api, jsonOptions } from '../lib/api';
+import { discard, flush, pending, type Pending } from '../lib/outbox';
+import { forget, remember, remembered, sessionKey } from '../lib/snapshots';
+import type { User } from '../lib/types';
+import { AuthScreen } from './AuthScreen';
+
+const SessionContext = createContext<{
+  user: User; offline: boolean; changes: Pending[]; logout: () => void;
+} | null>(null);
+export const useSession = () => useContext(SessionContext)!;
+
+export function Session({ children }: { children: ReactNode }) {
+  const client = useQueryClient();
+  const [user, setUser] = useState<User | null>();
+  const [offline, setOffline] = useState(!navigator.onLine);
+  const [storageError, setStorageError] = useState(false);
+  const [changes, setChanges] = useState<Pending[]>([]);
+  const current = useRef<User | null | undefined>(undefined);
+  const busy = useRef(false);
+  const epoch = useRef(0);
+
+  const accept = useCallback((next: User | null, verified = true) => {
+    if (verified) {
+      if (next) remember(next);
+      else forget();
+      setOffline(false);
+    }
+    if (current.current?.id !== next?.id) client.clear();
+    current.current = next;
+    setUser(next);
+    setChanges(next ? pending(next.id) : []);
+  }, [client]);
+
+  const sync = useCallback(async () => {
+    if (busy.current || current.current === null) return;
+    const generation = epoch.current;
+    const active = () => generation === epoch.current;
+    busy.current = true;
+    try {
+      const result = await api<{ user: User | null }>('/api/me');
+      if (!active()) return;
+      if (!result || (result.user !== null && !result.user?.id)) throw new Error('Invalid session response');
+      const recovering = offline || current.current === undefined;
+      accept(result.user);
+      if (result.user) {
+        await flush(client, result.user.id, active);
+        if (recovering && active()) await client.invalidateQueries({ type: 'active' });
+      }
+    } catch {
+      if (!active()) return;
+      setOffline(true);
+      const saved = remembered();
+      if (current.current === undefined && saved) accept(saved, false);
+    } finally {
+      busy.current = false;
+      if (!active() && current.current !== null) void check.current();
+    }
+  }, [accept, client, offline]);
+  const check = useRef(sync);
+  check.current = sync;
+
+  useEffect(() => {
+    const retry = () => void check.current();
+    const visible = () => { if (!document.hidden) retry(); };
+    const disconnected = () => setOffline(true);
+    const full = () => setStorageError(true);
+    const unauthorized = () => {
+      epoch.current++;
+      accept(null);
+    };
+    const queue = () => setChanges(current.current ? pending(current.current.id) : []);
+    const storage = (event: StorageEvent) => {
+      if (event.key === sessionKey && remembered()?.id !== current.current?.id) {
+        epoch.current++;
+        client.clear();
+        current.current = undefined;
+        setUser(undefined);
+        retry();
+      }
+      if (event.key?.startsWith('scheduler:outbox:')) {
+        queue();
+        if (!event.newValue) void client.invalidateQueries({ type: 'active' });
+      }
+    };
+    window.addEventListener('scheduler:unauthorized', unauthorized);
+    window.addEventListener('scheduler:queue', queue);
+    window.addEventListener('scheduler:storage-full', full);
+    window.addEventListener('scheduler:offline', disconnected);
+    window.addEventListener('offline', disconnected);
+    window.addEventListener('online', retry);
+    window.addEventListener('storage', storage);
+    document.addEventListener('visibilitychange', visible);
+    const timer = window.setInterval(retry, 30_000);
+    const saved = remembered();
+    if (!navigator.onLine && saved) accept(saved, false);
+    retry();
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('scheduler:unauthorized', unauthorized);
+      window.removeEventListener('scheduler:queue', queue);
+      window.removeEventListener('scheduler:storage-full', full);
+      window.removeEventListener('scheduler:offline', disconnected);
+      window.removeEventListener('offline', disconnected);
+      window.removeEventListener('online', retry);
+      window.removeEventListener('storage', storage);
+      document.removeEventListener('visibilitychange', visible);
+    };
+  }, [accept, client]);
+
+  if (user === undefined) return <main className="loading-page">{offline
+    ? <div>Нет связи с сервером. На этом устройстве ещё нет сохранённых данных. <button className="secondary-button" onClick={sync}>Повторить</button></div>
+    : 'Открываем холодильник…'}</main>;
+  if (!user) return <AuthScreen onLogin={next => { accept(next); void check.current(); }}/>;
+
+  const logout = async () => {
+    if (pending(user.id).length && !window.confirm('На устройстве есть неотправленные изменения. Удалить их и выйти?')) return;
+    try {
+      await api('/api/logout', { ...jsonOptions('POST', {}), headers: { 'X-Scheduler-User': String(user.id) } });
+      epoch.current++;
+      pending(user.id).forEach(discard);
+      accept(null);
+    } catch { if (current.current) window.alert('Не удалось завершить сеанс на сервере. Повторите выход при подключении к сети.'); }
+  };
+
+  return <SessionContext.Provider key={user.id} value={{ user, offline, changes, logout }}>
+    {(offline || changes.length > 0 || storageError) && <aside className="sync-status" aria-label="Синхронизация">
+      <div role="status">
+        {offline && <><CloudOff size={18}/> Офлайн</>}
+        {changes.length > 0 && <span>На устройстве · {changes.length}</span>}
+        {storageError && <span>Не хватает места для офлайн-копии</span>}
+        <button className="text-button" onClick={sync}><RefreshCw size={15}/>Синхронизировать</button>
+      </div>
+      {changes.filter(op => op.error).map(op => <details key={op.key}>
+        <summary>Не отправлено · {op.title} · {op.error}</summary>
+        <p>Показана версия сервера. Скопируйте нужные данные и внесите изменения заново.</p>
+        {op.kind === 'entries' && op.input && <p>{op.input.entryDate} {op.input.startTime} {op.input.notes}</p>}
+        <button className="text-button" onClick={() => discard(op)}>Убрать из очереди</button>
+      </details>)}
+    </aside>}
+    {children}
+  </SessionContext.Provider>;
+}

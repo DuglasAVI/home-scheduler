@@ -229,6 +229,9 @@ func (p *Postgres) CreateEntry(ctx context.Context, familyID, userID int64, in c
 		return calendar.Entry{}, err
 	}
 	defer tx.Rollback()
+	if err := claimOperation(ctx, tx, userID); err != nil {
+		return calendar.Entry{}, err
+	}
 	e, err := insertEntry(ctx, tx, familyID, userID, in)
 	if err != nil {
 		return calendar.Entry{}, err
@@ -267,6 +270,9 @@ func (p *Postgres) UpdateEntry(ctx context.Context, familyID, entryID, userID in
 		return calendar.Entry{}, err
 	}
 	defer tx.Rollback()
+	if err := claimOperation(ctx, tx, userID); err != nil {
+		return calendar.Entry{}, err
+	}
 	old, err := getEntry(ctx, tx, entryID, true)
 	if err != nil {
 		return calendar.Entry{}, err
@@ -316,6 +322,9 @@ func (p *Postgres) DeleteEntry(ctx context.Context, familyID, entryID, userID in
 		return err
 	}
 	defer tx.Rollback()
+	if err := claimOperation(ctx, tx, userID); err != nil {
+		return err
+	}
 	old, err := getEntry(ctx, tx, entryID, true)
 	if err != nil {
 		return err

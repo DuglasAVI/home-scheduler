@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/DuglasAVI/home-scheduler/internal/auth"
+	"github.com/DuglasAVI/home-scheduler/internal/store"
 )
 
 type credentialsRequest struct {
@@ -68,10 +70,14 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ auth.User) {
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var user *auth.User
 	if cookie, err := r.Cookie(sessionCookie); err == nil && cookie.Value != "" {
 		if resolved, resolveErr := s.auth.ResolveSession(r.Context(), cookie.Value); resolveErr == nil {
 			user = &resolved
+		} else if !errors.Is(resolveErr, store.ErrNotFound) {
+			s.serviceError(w, resolveErr)
+			return
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"user": user})

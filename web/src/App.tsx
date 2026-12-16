@@ -1,13 +1,14 @@
-import { Shopping } from "./components/Shopping";
+import { Shopping, homesQuery } from "./components/Shopping";
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { addDays, differenceInCalendarDays, parseISO } from 'date-fns';
 import { EntryBrowser } from './components/EntryBrowser';
 import { Plus, Search, Trash2 } from 'lucide-react';
-import { api, jsonOptions } from './lib/api';
+import { Session, useSession } from './components/Session';
+import { snapshot } from './lib/snapshots';
+import { commit, localEntries } from './lib/outbox';
 import { familyToday, isoDate, monthDays, viewRange, weekDays } from './lib/dates';
-import type { Entry, EntryInput, Family, User, View } from './lib/types';
-import { AuthScreen } from './components/AuthScreen';
+import type { Entry, EntryInput, Family, View } from './lib/types';
 import { FamilyOnboarding } from './components/FamilyOnboarding';
 import { CalendarHeader } from './components/CalendarHeader';
 import { CalendarFilters, useCalendars, calendarLabel } from './components/CalendarFilters';
@@ -17,9 +18,12 @@ import { EntryDialog } from './components/EntryDialog';
 import { SettingsDialog } from './components/SettingsDialog';
 
 export default function App() {
+  return <Session><Board /></Session>;
+}
+
+function Board() {
+  const { user, changes, offline, logout } = useSession();
   const queryClient = useQueryClient();
-  const [user, setUser] = useState<User | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
   const [familyId, setFamilyId] = useState<number | null>(null);
   const [shopping, setShopping] = useState(false);
   const [view, setView] = useState<View>('week');
@@ -37,34 +41,13 @@ export default function App() {
   const [toast, setToast] = useState('');
 
   useEffect(() => {
-    api<{ user: User | null }>('/api/me').then((result) => setUser(result.user)).catch(() => setUser(null)).finally(() => setAuthChecked(true));
-  }, []);
-  useEffect(() => {
-    const unauthorized = () => {
-      queryClient.clear();
-      setUser(null);
-      setShopping(false);
-      setFamilyId(null);
-      setEntryDialog(false);
-      setSettingsOpen(false);
-      setBrowser(null);
-      setEditing(null);
-      setToast('');
-      setAnchor(null);
-    };
-    window.addEventListener('scheduler:unauthorized', unauthorized);
-    return () => window.removeEventListener('scheduler:unauthorized', unauthorized);
-  }, [queryClient]);
-  useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(''), 3000);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
   const familiesQuery = useQuery({
-    queryKey: ['families', user?.id],
-    queryFn: () => api<{ families: Family[] }>('/api/families'),
-    enabled: Boolean(user),
+    ...snapshot<{ families: Family[] }>(['families', user.id], '/api/families'),
     select: (result) => result.families,
     refetchInterval: 30_000,
   });
@@ -82,16 +65,19 @@ export default function App() {
 
   const today = familyToday(family?.timezone || 'UTC', now);
   const anchor = selectedDay ?? today;
-  const range = viewRange(anchor, view);
+  // One window covers day, week and the full six-row month offline.
+  const range = viewRange(anchor, 'month');
+  range.to = isoDate(addDays(parseISO(range.from), 41));
+  useQuery({ ...homesQuery(user.id, family?.id), enabled: !!family && !shopping, refetchInterval: 30_000 });
   const entriesQuery = useQuery({
-    queryKey: ['entries', user?.id, family?.id, range.from, range.to],
-    queryFn: () => api<{ entries: Entry[] }>(`/api/families/${family!.id}/entries?from=${range.from}&to=${range.to}`),
-    enabled: Boolean(family) && !shopping,
+    ...snapshot<{ entries: Entry[] }>(['entries', user.id, family?.id, range.from, range.to],
+      `/api/families/${family?.id}/entries?from=${range.from}&to=${range.to}`),
+    enabled: Boolean(family),
     select: (result) => result.entries,
     refetchInterval: 30_000,
   });
-  const filters = useCalendars(user?.id, family?.id, family?.color);
-  const entries = (entriesQuery.data ?? []).filter(entry => !filters.hidden.includes(entry.calendarId));
+  const filters = useCalendars(user.id, family?.id, family?.color);
+  const entries = localEntries(entriesQuery.data ?? [], changes, family?.id ?? 0, user, range).filter(entry => !filters.hidden.includes(entry.calendarId));
   const calendarName = (entry: Entry) => {
     const calendar = filters.calendars.find(c => c.id && c.id === entry.calendarId);
     if (!calendar) return undefined;
@@ -111,54 +97,48 @@ export default function App() {
     setEntryDialog(true);
   };
 
-  const saveEntry = async (input: EntryInput) => {
+  const writeEntry = (entry: Entry | null, input?: EntryInput, occurrence = input?.occurrence) =>
+    commit(queryClient, user.id, {
+      kind: 'entries', family: family!.id, id: entry?.id ?? 0, title: input?.title ?? entry!.title,
+      version: entry?.version ?? 1, input, occurrence, author: entry?.createdBy ?? user.username,
+      color: filters.calendars.find(c => c.id === input?.calendarId)?.color ?? family!.color,
+    }, offline);
+
+  const saveEntry = async (input: EntryInput, copy: boolean) => {
     if (!family) return;
-    if (editing) {
-      await api(`/api/families/${family.id}/entries/${editing.id}`, jsonOptions('PUT', input));
-    } else {
-      await api(`/api/families/${family.id}/entries`, jsonOptions('POST', input));
-    }
+    await writeEntry(copy ? null : editing, input);
     if (filters.hidden.includes(input.calendarId)) filters.toggle(input.calendarId, true);
-    await invalidate();
     setEntryDialog(false);
-    setToast(editing ? 'Стикер обновлён' : 'Стикер добавлен');
+    setToast(copy ? 'Копия создана' : editing ? 'Стикер обновлён' : 'Стикер добавлен');
   };
 
   const deleteEntry = async (occurrence?: string) => {
     if (!family || !editing) return;
-    await api(`/api/families/${family.id}/entries/${editing.id}?version=${editing.version}&occurrence=${occurrence || ''}`, { method: 'DELETE' });
-    await invalidate();
+    await writeEntry(editing, undefined, occurrence);
     setEntryDialog(false);
     setToast('Запись в корзине');
   };
 
-  const logout = async () => {
-    await api('/api/logout', jsonOptions('POST', {})).catch(() => undefined);
-    window.dispatchEvent(new Event('scheduler:unauthorized'));
-  };
-
-  if (!authChecked) return <main className="loading-page">Открываем холодильник…</main>;
-  if (!user) return <AuthScreen onLogin={(loggedIn) => { setUser(loggedIn); queryClient.invalidateQueries({ queryKey: ['families'] }); }} />;
+  if (offline && !familiesQuery.data) return <main className="loading-page">Список семей ещё не сохранён. Ждём подключения…</main>;
   if (familiesQuery.isLoading) return <main className="loading-page">Ищем семейные стикеры…</main>;
   if (familiesQuery.isError && !family) return <main className="loading-page"><button className="primary-button" onClick={() => familiesQuery.refetch()}>Не удалось загрузить семьи. Повторить</button></main>;
   if (!family) return <FamilyOnboarding onReady={(created) => { setFamilyId(created.id); queryClient.invalidateQueries({ queryKey: ['families'] }); }} />;
 
   const entriesFor = (date: Date) => entries.filter(entry => entry.entryDate <= isoDate(date) && entry.endDate >= isoDate(date));
   const edit = (entry: Entry) => { setEditing(entry); setEntryDialog(true); };
-  const move = async (entry: Entry, date: string) => {
-    if (date === entry.entryDate) return;
-    if (entry.seriesStart && !window.confirm('Перенести только этот повтор?')) return;
+  const move = async (entry: Entry, date: string, copy: boolean) => {
+    if (!copy && date === entry.entryDate) return;
+    if (!copy && entry.seriesStart && !window.confirm('Перенести только этот повтор?')) return;
     const duration = differenceInCalendarDays(parseISO(entry.endDate), parseISO(entry.entryDate));
     const input: EntryInput = {
       title: entry.title, notes: entry.notes, calendarId: entry.calendarId, startTime: entry.startTime,
-      entryDate: date, endDate: isoDate(addDays(parseISO(date), duration)), version: entry.version,
-      remindMinutes: entry.remindMinutes, repeat: 'none', occurrence: entry.seriesStart ? entry.entryDate : undefined,
+      entryDate: date, endDate: isoDate(addDays(parseISO(date), duration)), version: copy ? 1 : entry.version,
+      remindMinutes: entry.remindMinutes, repeat: 'none', occurrence: !copy && entry.seriesStart ? entry.entryDate : undefined,
     };
     try {
-      await api('/api/families/' + family.id + '/entries/' + entry.id, jsonOptions('PUT', input));
-      await invalidate();
-      setToast('Перенесено на ' + date.split('-').reverse().join('.'));
-    } catch (reason) { setToast(reason instanceof Error ? reason.message : 'Не удалось перенести'); }
+      await writeEntry(copy ? null : entry, input);
+      setToast((copy ? 'Скопировано на ' : 'Перенесено на ') + date.split('-').reverse().join('.'));
+    } catch (reason) { setToast(reason instanceof Error ? reason.message : 'Не удалось сохранить стикер'); }
   };
   const weekProps = {
     onMove: move,
@@ -172,20 +152,21 @@ export default function App() {
       <CalendarHeader families={families} family={family} user={user} anchor={anchor} view={view}
         onFamily={(id) => { setFamilyId(id); setAnchor(null); }} onAnchor={setAnchor} shopping={shopping} onShopping={() => setShopping(true)}
         onView={next => { setShopping(false); setView(next); }} onAdd={() => openNew()}
-        onSettings={() => setSettingsOpen(true)} onLogout={logout} />
+        onSettings={() => offline ? setToast('Настройки доступны при подключении к сети') : setSettingsOpen(true)} onLogout={logout} />
       {shopping ? <Shopping key={family.id} familyId={family.id} userId={user.id} /> : <main className={`calendar-board view-${view}`}>
         <div className="board-tools">
           <CalendarFilters key={family.id} {...filters} />
-          <div className="board-buttons">
+          {!offline && <div className="board-buttons">
             <button className="text-button" onClick={() => setBrowser('search')}><Search size={17} />Поиск</button>
             <button className="text-button" onClick={() => setBrowser('trash')}><Trash2 size={17} />Корзина</button>
-          </div>
+          </div>}
         </div>
         {browser && <EntryBrowser key={family.id} familyId={family.id} trash={browser === 'trash'} calendars={filters.calendars}
           onClose={() => setBrowser(null)} refresh={invalidate} onOpen={entry => { setBrowser(null); edit(entry); }} />}
         {filters.calendars.every(c => filters.hidden.includes(c.id)) && <p>Выберите календарь, чтобы увидеть записи.</p>}
         {entriesQuery.isLoading && <div role="status">Загружаем записи…</div>}
-        {entriesQuery.isError && <div className="board-error">Не удалось загрузить записи.<button onClick={() => entriesQuery.refetch()}>Повторить</button></div>}
+        {offline && !entriesQuery.data && <div className="board-error">Этот месяц ещё не загружен. Показаны только локальные изменения.</div>}
+        {!offline && entriesQuery.isError && <div className="board-error">Не удалось загрузить записи.<button onClick={() => entriesQuery.refetch()}>Повторить</button></div>}
         {view === 'day' && <section className="day-board">
           <div className="day-board-heading"><span>{entriesFor(anchor).length} стикеров</span><button className="text-button" onClick={() => openNew(anchor)}><Plus size={17} />На этот день</button></div>
           <div className="day-stickers">

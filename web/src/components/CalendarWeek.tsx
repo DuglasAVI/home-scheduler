@@ -11,7 +11,7 @@ type Props = {
   calendarName: (entry: Entry) => string | undefined;
   onDay: (day: Date) => void;
   onAdd: (day: Date) => void;
-  onMove: (entry: Entry, day: string) => void;
+  onMove: (entry: Entry, day: string, copy: boolean) => void;
   onEdit: (entry: Entry) => void;
 };
 
@@ -32,9 +32,10 @@ export function CalendarWeek({ days, month, today, entries, calendarName, onDay,
           if (!moved && Math.hypot(e.clientX - x, e.clientY - y) < 7) return;
           moved = true;
           source.classList.add('moving');
-          target?.classList.remove('drop-date');
+          target?.classList.remove('drop-date', 'copy-date');
           target = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-day]') ?? null;
           target?.classList.add('drop-date');
+          target?.classList.toggle('copy-date', e.ctrlKey);
           if (e.clientY < 48 || e.clientY > window.innerHeight - 48) window.scrollBy(0, e.clientY < 48 ? -16 : 16);
         }
         function end(e: PointerEvent) {
@@ -43,8 +44,8 @@ export function CalendarWeek({ days, month, today, entries, calendarName, onDay,
           window.removeEventListener('pointerup', end);
           window.removeEventListener('pointercancel', end);
           source.classList.remove('moving');
-          target?.classList.remove('drop-date');
-          if (e.type === 'pointerup' && moved && target?.dataset.day) onMove(entry, target.dataset.day);
+          target?.classList.remove('drop-date', 'copy-date');
+          if (e.type === 'pointerup' && moved && target?.dataset.day) onMove(entry, target.dataset.day, e.ctrlKey);
         }
         window.addEventListener('pointermove', move);
         window.addEventListener('pointerup', end);

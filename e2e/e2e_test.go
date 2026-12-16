@@ -337,6 +337,7 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	visible(t, page.GetByText("Корзина пуста"))
 	click(t, page, "Закрыть")
 	visible(t, page.Locator(".sticker"))
+	testStickerCopies(t, page)
 	// Isolate the simulated Telegram SDK from the installed PWA's script cache.
 	probePage, err := browser.NewPage(playwright.BrowserNewPageOptions{ServiceWorkers: playwright.ServiceWorkerPolicyBlock, Viewport: &playwright.Size{Width: 320, Height: 680}})
 	if err != nil {
