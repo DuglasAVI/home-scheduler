@@ -201,10 +201,15 @@ func (w *Worker) pollLoop(ctx context.Context) {
 		if err != nil {
 			if ctx.Err() == nil {
 				w.log.Error("poll Telegram", "error", err)
+				delay := 3 * time.Second
+				var apiErr *APIError
+				if errors.As(err, &apiErr) && apiErr.RetryAfter > delay {
+					delay = apiErr.RetryAfter
+				}
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(3 * time.Second):
+				case <-time.After(delay):
 				}
 			}
 			continue

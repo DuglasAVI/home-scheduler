@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Local watchdog. The worker only reads the status and the configured private ID."""
+from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import ssl
 import subprocess
@@ -15,6 +17,105 @@ BASE = Path("/opt/scheduler-monitor")
 PUBLIC = BASE / "public"
 APP = Path("/opt/home-scheduler")
 STATE = BASE / "state.json"
+CLOUD = Path("/var/lib/scheduler-backup")
+POLL = "Опрос Telegram"
+ERRORS = "Ошибки приложения или бота за 5 мин"
+REMINDERS = "Ошибки отправки напоминаний за 5 мин"
+SUMMARY = "Сбой отправки сводки за час"
+
+OPERATIONS = {
+    "poll Telegram": POLL,
+    "send reminder": "Отправка напоминания",
+    "publish schedule": "Отправка сводки",
+    "initialize Telegram commands": "Запуск бота",
+    "Telegram command failed": "Выполнение команды",
+    "reply to Telegram command": "Ответ на команду",
+    "save poll time": "Запись времени опроса",
+    "save Telegram offset": "Сохранение позиции опроса",
+    "read Telegram offset": "Чтение позиции опроса",
+    "heartbeat": "Запись статуса планировщика",
+    "request failed": "Обработка запроса к календарю",
+    "HTTP panic": "Внутренняя ошибка HTTP-обработчика",
+    "server stopped": "Остановка сервера",
+    "worker stopped": "Остановка планировщика",
+    "load reminder chats": "Загрузка чатов для напоминаний",
+    "load reminders": "Загрузка напоминаний",
+    "claim reminder": "Регистрация напоминания",
+    "finish reminder": "Запись результата отправки напоминания",
+    "list Telegram chats": "Загрузка чатов",
+    "invalid chat timezone": "Некорректный часовой пояс чата",
+    "create daily publication": "Создание дневной сводки",
+    "create weekly publication": "Создание недельной сводки",
+    "recover stale publications": "Возобновление отправки сводок",
+    "list due publications": "Загрузка сводок",
+}
+
+
+def reason(error):
+    """Return a safe description and whether a poll can be retried. Never forward raw logs."""
+    match = re.match(r"telegram API error (\d{3}):", error)
+    if match:
+        code = int(match[1])
+        label = {
+            400: "некорректный запрос", 401: "ошибка авторизации",
+            403: "доступ запрещён", 404: "ресурс не найден",
+            409: "конфликт получения обновлений", 429: "лимит запросов",
+            500: "внутренняя ошибка", 502: "ошибка шлюза",
+            503: "сервис недоступен", 504: "тайм-аут шлюза",
+        }.get(code, "ошибка API")
+        return f"Telegram {code} · {label}", code == 429 or 500 <= code < 600
+    if error == "Telegram request failed":
+        return "не удалось установить соединение с Telegram", True
+    if error == "Telegram request timed out":
+        return "истекло время ожидания ответа Telegram", True
+    if error == "read Telegram response":
+        return "не удалось прочитать ответ Telegram", True
+    if error == "invalid Telegram response":
+        return "некорректный ответ Telegram", False
+    if error.startswith(("pq:", "sql:", "driver: bad connection")):
+        return "ошибка обращения к PostgreSQL", False
+    if error == "context deadline exceeded":
+        return "истекло время ожидания", False
+    return "подробности в журнале сервера", False
+
+
+def describe(counts):
+    return "\n".join(f"• {name} × {count}" for name, count in counts.most_common(5))
+
+
+def check_logs(issues, details, lines):
+    errors, polls, reminders = Counter(), Counter(), Counter()
+    for component, fallback in (("app", "Календарь"), ("worker", "Планировщик")):
+        logs = run("docker", "logs", "--since", "5m", "--tail", "500",
+                   f"home-scheduler-{component}-1")
+        for line in logs.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("level") != "ERROR":
+                continue
+            msg = str(event.get("msg"))
+            cause, transient = reason(str(event.get("error")))
+            if msg == "poll Telegram":
+                polls[cause] += 1
+                # Persistent poll failures are covered by the independent /healthz check.
+                if transient:
+                    continue
+            errors[f"{OPERATIONS.get(msg, fallback)} · {cause}"] += 1
+            if msg == "send reminder":
+                reminders[cause] += 1
+    total = sum(errors.values())
+    lines.append(f"Ошибки приложения и бота за 5 мин · {total}")
+    if total >= 3:
+        issues[ERRORS] = 1
+        details[ERRORS] = describe(errors)
+    if reminders:
+        issues[REMINDERS] = 1
+        details[REMINDERS] = describe(reminders)
+    if polls:
+        lines.append("Ошибки опроса Telegram за 5 мин\n" + describe(polls))
+        details[POLL] = describe(polls)
 
 
 def atomic(path, content, mode):
@@ -35,6 +136,7 @@ def samples():
 
 def collect(state, ip):
     issues = {}
+    details = {}
     lines = ["Календарь · " + datetime.now(ZoneInfo("Europe/Moscow")).strftime("%d.%m %H:%M МСК")]
     cpu = samples()
     before = state.get("cpu", cpu)
@@ -60,9 +162,11 @@ def collect(state, ip):
         status = json.loads(payload)
         lines.append(f"HTTPS · {1000*(time.monotonic()-start):.0f} мс")
         for field, name in (("ok", "API"), ("database", "PostgreSQL"),
-                            ("worker", "Планировщик"), ("telegram", "Опрос Telegram")):
+                            ("worker", "Планировщик"), ("telegram", POLL)):
             if status.get(field) is not True:
                 issues[name] = 2
+        if POLL in issues:
+            details[POLL] = "Нет подтверждения успешного опроса за последние 90 секунд"
     except Exception:
         issues["HTTPS или API"] = 2
     try:
@@ -84,7 +188,7 @@ def collect(state, ip):
             issues["Копия старше 25 ч"] = 1
     except Exception:
         issues["Нет доступной копии"] = 2
-    cloud = Path("/var/lib/scheduler-backup")
+    cloud = CLOUD
     if cloud.is_dir():
         for job, record, label, max_hours in (
             ("backup", "upload", "Яндекс Диск · шифрование", 25),
@@ -109,8 +213,9 @@ def collect(state, ip):
         for service in ("home-scheduler-backup-1", "scheduler-monitor-hub-1", "scheduler-monitor-agent-1"):
             if not any(row.startswith(service + " Up") and "unhealthy" not in row for row in stats):
                 issues[service] = 2
-        fresh = run("docker", "exec", "home-scheduler-db-1", "psql", "-XAt", "-U", "scheduler",
-                    "-d", "home_scheduler", "-c",
+        psql = ("docker", "exec", "home-scheduler-db-1", "psql", "-XAt", "-U", "scheduler",
+                "-d", "home_scheduler", "-c")
+        fresh = run(*psql,
                     "select (select count(*) from users),(select count(*) from families),"
                     "(select count(*) from entries where deleted_at is null),"
                     "(select count(*) from telegram_chats),"
@@ -118,33 +223,18 @@ def collect(state, ip):
         users, families, notes, chats, failed = map(int, fresh.split("|"))
         lines.append(f"Пользователи {users} · семьи {families} · записи {notes} · чаты {chats}")
         if failed:
-            issues["Сбой отправки сводки за час"] = 1
+            issues[SUMMARY] = 1
+            error = run(*psql, "select last_error from publications where status='failed' "
+                        "and updated_at>now()-interval '1 hour' order by updated_at desc limit 1")
+            details[SUMMARY] = "Последняя ошибка · " + reason(error)[0]
     except Exception:
         issues["Проверка Docker или PostgreSQL"] = 2
     try:
-        errors = 0
-        delivery_errors = 0
-        for component in ("app", "worker"):
-            logs = run("docker", "logs", "--since", "5m", "--tail", "500",
-                       f"home-scheduler-{component}-1")
-            for line in logs.splitlines():
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if event.get("level") == "ERROR":
-                    errors += 1
-                    if event.get("msg") == "send reminder":
-                        delivery_errors += 1
-        lines.append(f"Ошибки приложения и бота за 5 мин · {errors}")
-        if errors >= 3:
-            issues["Ошибки приложения или бота за 5 мин"] = 1
-        if delivery_errors:
-            issues["Ошибки отправки напоминаний за 5 мин"] = 1
+        check_logs(issues, details, lines)
     except Exception:
         issues["Чтение журналов"] = 2
     lines.insert(1, "⚠ " + ", ".join(sorted(issues)) if issues else "Все проверки пройдены")
-    return issues, "\n".join(lines)
+    return issues, details, "\n".join(lines)
 
 
 def transitions(state, issues):
@@ -172,7 +262,7 @@ def notify(owner, text):
 def main():
     os.umask(0o077)
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
-    issues, text = collect(state, os.environ["MONITOR_IP"])
+    issues, details, text = collect(state, os.environ["MONITOR_IP"])
     atomic(PUBLIC / "status", text, 0o644)
     owner = (PUBLIC / "owner").read_text().strip() if (PUBLIC / "owner").exists() else ""
     if state.get("owner") != owner:
@@ -180,8 +270,10 @@ def main():
     added, cleared = transitions(state, issues)
     if owner.isascii() and owner.isdecimal() and int(owner) > 0 and (added or cleared):
         lines = ["Домашний календарь"]
-        if added:
-            lines.append("⚠ Сбой · " + ", ".join(sorted(added)))
+        for name in sorted(added):
+            lines.append("⚠ Сбой · " + name)
+            if name in details:
+                lines.append(details[name])
         if cleared:
             lines.append("✅ Восстановлено · " + ", ".join(sorted(cleared)))
         if notify(owner, "\n".join(lines)):

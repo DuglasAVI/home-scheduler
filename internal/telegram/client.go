@@ -65,6 +65,9 @@ func (c *Client) call(ctx context.Context, method string, request, result any) e
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return errors.New("Telegram request timed out")
+		}
 		return errors.New("Telegram request failed")
 	}
 	defer resp.Body.Close()
@@ -74,6 +77,10 @@ func (c *Client) call(ctx context.Context, method string, request, result any) e
 	}
 	var decoded apiResponse
 	if err := json.Unmarshal(data, &decoded); err != nil {
+		// A gateway may return HTML instead of the Bot API's JSON envelope.
+		if resp.StatusCode >= 500 && resp.StatusCode < 600 {
+			return &APIError{Code: resp.StatusCode, Description: http.StatusText(resp.StatusCode)}
+		}
 		return errors.New("invalid Telegram response")
 	}
 	if !decoded.OK {
