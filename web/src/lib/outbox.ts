@@ -10,7 +10,7 @@ export type Home = { id: number; name: string; main: boolean; archived: boolean;
 type Purchase = Pick<Item, 'title' | 'planned' | 'categoryId'>;
 type Target = { family: number; id: number; version: number; title: string };
 export type Change = Target & (
-  | { kind: 'entries'; input?: EntryInput; occurrence?: string; color: string; author: string }
+  | { kind: 'entries'; input?: EntryInput & { deletedOccurrences?: string[] }; occurrence?: string; color: string; author: string }
   | { kind: 'homes'; home: number; input?: Purchase }
 );
 export type Pending = Change & { owner: number; key: string; attempted: boolean; error?: string };
@@ -36,18 +36,34 @@ export function discard(op: Pending) {
 }
 
 export function compose(change: Change, previous?: Pending): Change | undefined {
+  if (change.kind === 'entries' && change.occurrence && change.input?.repeat && change.input.repeat !== 'none')
+    throw new Error('Сначала синхронизируйте отдельный повтор, чтобы создать из него серию.');
   if (!previous) {
     if (change.id < 0 && !change.input) return;
     if (change.id < 0) throw new Error('Обновите список перед изменением.');
     return change;
   }
   if (previous.attempted) throw new Error('Дождитесь подтверждения предыдущего изменения или проверьте очередь.');
-  if (change.id < 0 && !change.input) return;
   if (previous.kind === 'entries' && change.kind === 'entries') {
-    if (change.occurrence && previous.occurrence !== change.occurrence)
+    if (change.id < 0 && change.occurrence && !change.input && previous.input) {
+      // Older open tabs also forward all fields of input when flushing the shared queue.
+      const deleted = new Set(previous.input.deletedOccurrences);
+      deleted.add(change.occurrence);
+      if (deleted.size > 64) throw new Error('Синхронизируйте серию перед удалением других повторов.');
+      return { ...previous, input: { ...previous.input, deletedOccurrences: [...deleted] } };
+    }
+    if (!change.input && !change.occurrence) return change.id < 0 ? undefined : change;
+    if (previous.occurrence !== change.occurrence)
       throw new Error('Сначала синхронизируйте предыдущую правку этой серии.');
-    return { ...change, occurrence: previous.occurrence ?? change.occurrence };
+    if (previous.input?.deletedOccurrences?.length && change.input) {
+      const before = previous.input, after = change.input;
+      if (before.entryDate !== after.entryDate || before.endDate !== after.endDate || before.repeat !== after.repeat ||
+          (before.until ?? '') !== (after.until ?? '') || String(before.weekdays) !== String(after.weekdays))
+        throw new Error('Синхронизируйте удалённые повторы перед изменением расписания серии.');
+      return { ...change, input: { ...after, deletedOccurrences: before.deletedOccurrences } };
+    }
   }
+  if (change.id < 0 && !change.input) return;
   return change;
 }
 
@@ -156,10 +172,14 @@ export function localEntries(entries: Entry[], changes: Pending[], family: numbe
   for (const op of changes) {
     if (op.kind !== 'entries' || op.family !== family || op.error) continue;
     result = result.filter(e => e.id !== op.id || (op.occurrence && e.entryDate !== op.occurrence));
-    if (op.input) result = [...result, ...preview({
-      ...op.input, id: op.id, familyId: family, color: op.color, createdBy: op.author,
-      updatedBy: user.username, updatedAt: '', version: op.version,
-    }, entries.filter(e => e.id === op.id), range)];
+    if (op.input) {
+      const { deletedOccurrences, ...input } = op.input;
+      const visible = preview({
+        ...input, id: op.id, familyId: family, color: op.color, createdBy: op.author,
+        updatedBy: user.username, updatedAt: '', version: op.version, pendingOccurrence: op.occurrence,
+      }, entries.filter(e => e.id === op.id), range);
+      result = [...result, ...visible.filter(e => !deletedOccurrences?.includes(e.entryDate))];
+    }
   }
   return result;
 }

@@ -51,14 +51,15 @@ type Entry struct {
 
 type EntryInput struct {
 	Schedule
-	Occurrence string `json:"occurrence,omitempty"`
-	Title      string `json:"title"`
-	Notes      string `json:"notes"`
-	CalendarID int64  `json:"calendarId"`
-	EndDate    string `json:"endDate"`
-	EntryDate  string `json:"entryDate"`
-	StartTime  string `json:"startTime"`
-	Kind       string `json:"kind"`
+	DeletedOccurrences []string `json:"deletedOccurrences,omitempty"`
+	Occurrence         string   `json:"occurrence,omitempty"`
+	Title              string   `json:"title"`
+	Notes              string   `json:"notes"`
+	CalendarID         int64    `json:"calendarId"`
+	EndDate            string   `json:"endDate"`
+	EntryDate          string   `json:"entryDate"`
+	StartTime          string   `json:"startTime"`
+	Kind               string   `json:"kind"`
 
 	Color   string `json:"color"`
 	Version int    `json:"version"`

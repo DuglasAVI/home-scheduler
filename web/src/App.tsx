@@ -97,7 +97,7 @@ function Board() {
     setEntryDialog(true);
   };
 
-  const writeEntry = (entry: Entry | null, input?: EntryInput, occurrence = input?.occurrence) =>
+  const writeEntry = (entry: Entry | null, input?: EntryInput, occurrence = input?.occurrence ?? entry?.pendingOccurrence) =>
     commit(queryClient, user.id, {
       kind: 'entries', family: family!.id, id: entry?.id ?? 0, title: input?.title ?? entry!.title,
       version: entry?.version ?? 1, input, occurrence, author: entry?.createdBy ?? user.username,

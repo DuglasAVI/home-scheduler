@@ -149,7 +149,8 @@ export function EntryDialog({ familyId, timezone, calendars, defaultCalendarId, 
             }/></label>
             {formState.errors.startTime && <span className="field-error" role="alert">{formState.errors.startTime.message}</span>}
           </div>
-          {!single && <label>Повторять<select value={repeat} onChange={event => setRepeat(event.target.value)}>
+          {entry?.pendingOccurrence && <small>Повторение можно настроить после синхронизации этого стикера.</small>}
+          {!single && !entry?.pendingOccurrence && <label>Повторять<select value={repeat} onChange={event => setRepeat(event.target.value)}>
             <option value="none">Не повторять</option><option value="daily">Каждый день</option>
             <option value="weekdays">По будням</option><option value="weekly">По дням недели</option>
             <option value="monthly">Каждый месяц</option><option value="yearly">Каждый год</option>

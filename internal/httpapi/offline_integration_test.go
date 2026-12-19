@@ -54,6 +54,30 @@ func TestOfflineReplay(t *testing.T) {
 	send("PUT", path, body, 3, user.ID, 409)
 	send("DELETE", path+"?version=2", "", 3, user.ID, 200)
 	send("DELETE", path+"?version=2", "", 3, user.ID, 204)
+	series := `{"title":"Weekly","entryDate":"2026-12-14","repeat":"weekly","weekdays":[1,3],"until":"2026-12-21","deletedOccurrences":["2026-12-16","2026-12-21"]}`
+	// A bad second date rolls back both the series and the first trash item.
+	send("POST", "/entries", strings.Replace(series, `"2026-12-21"]`, `"2026-12-20"]`, 1), 6, user.ID, 404)
+	send("POST", "/entries", series, 6, user.ID, 201)
+	send("POST", "/entries", series, 6, user.ID, 204)
+	var list struct{ Entries []calendar.Entry }
+	c.call("GET", base+"/entries?from=2026-12-14&to=2026-12-21", nil, &list, 200)
+	if len(list.Entries) != 1 || list.Entries[0].EntryDate != "2026-12-14" || list.Entries[0].Version != 3 {
+		t.Fatal("wrong series after replay", list)
+	}
+	seriesPath := "/entries/" + id(list.Entries[0].ID)
+	var trash struct{ Entries []calendar.Entry }
+	c.call("GET", base+"/search?trash=1&q=Weekly", nil, &trash, 200)
+	if len(trash.Entries) != 2 {
+		t.Fatal("wrong trash after replay", trash)
+	}
+	restored := trash.Entries[0]
+	c.call("POST", base+"/entries/"+id(restored.ID)+"/restore", nil, nil, 200)
+	send("DELETE", seriesPath+"?version=3&occurrence=", "", 7, user.ID, 200)
+	var after struct{ Entries []calendar.Entry }
+	c.call("GET", base+"/entries?from=2026-12-14&to=2026-12-21", nil, &after, 200)
+	if len(after.Entries) != 1 || after.Entries[0].SeriesStart != "" || after.Entries[0].ID != restored.ID {
+		t.Fatal("only the restored occurrence should remain", after)
+	}
 	if err := db.DB().QueryRow("SELECT id FROM homes WHERE family_id=$1", f.ID).Scan(&home); err != nil {
 		t.Fatal(err)
 	}

@@ -106,6 +106,76 @@ func TestOfflineCalendarAndShopping(t *testing.T) {
 	offline(false)
 	wait(`()=>!document.querySelector('.sync-status')`)
 	check(1)
+
+	// Create a series without a server ID. A single deletion must survive
+	// reload, sync into the trash, and leave the other six days visible.
+	click(t, page, "Неделя", true)
+	offline(true)
+	visible(t, page.Locator(".sync-status:has-text('Офлайн')"))
+	firstDay, err := page.Locator(".entries-cell").First().GetAttribute("data-day")
+	if err != nil {
+		t.Fatal(err)
+	}
+	click(t, page, "Добавить", true)
+	fillLabel(t, page, "Название", "Серия без сети")
+	fillLabel(t, page, "Начало", firstDay)
+	if _, err := page.GetByLabel("Повторять").SelectOption(playwright.SelectOptionValues{Values: &[]string{"daily"}}); err != nil {
+		t.Fatal(err)
+	}
+	click(t, page, "Сохранить", true)
+	series := page.Locator(".sticker:has-text('Серия без сети')")
+	remove := func(all bool) {
+		t.Helper()
+		if err := series.First().Click(); err != nil {
+			t.Fatal(err)
+		}
+		if all {
+			if _, err := page.GetByLabel("Изменить или удалить").SelectOption(playwright.SelectOptionValues{Values: &[]string{"all"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		page.Once("dialog", func(d playwright.Dialog) { _ = d.Accept() })
+		click(t, page, "Удалить", true)
+		wait(`()=>!document.querySelector('dialog')`)
+	}
+	visible(t, series.Nth(6))
+	remove(false)
+	reload()
+	visible(t, series.Nth(5))
+	if n, err := series.Count(); err != nil || n != 6 {
+		t.Fatal("series after offline reload", n, err)
+	}
+	offline(false)
+	wait(`()=>!document.querySelector('.sync-status')`)
+	var trashed int
+	if err := db.DB().QueryRow("SELECT count(*) FROM entries WHERE title='Серия без сети' AND deleted_at IS NOT NULL AND entry_date=$1", firstDay).Scan(&trashed); err != nil || trashed != 1 {
+		t.Fatal("missing detached occurrence", trashed, err)
+	}
+	offline(true)
+	visible(t, page.Locator(".sync-status:has-text('Офлайн')"))
+	// An edited occurrence looks like a standalone sticker, but deleting it
+	// before sync must still target its original date, not the whole series.
+	if err := series.First().Click(); err != nil {
+		t.Fatal(err)
+	}
+	fillLabel(t, page, "Название", "Отдельный повтор")
+	click(t, page, "Сохранить", true)
+	click(t, page, "Изменить: Отдельный повтор")
+	visible(t, page.GetByText("Повторение можно настроить после синхронизации этого стикера."))
+	page.Once("dialog", func(d playwright.Dialog) { _ = d.Accept() })
+	click(t, page, "Удалить", true)
+	wait(`()=>!document.querySelector('dialog')`)
+	visible(t, series.Nth(4))
+	remove(true)
+	offline(false)
+	wait(`()=>!document.querySelector('.sync-status')`)
+	reload()
+	visible(t, page.Locator(".sticker:has-text('Без сети')").First())
+	var remaining int
+	if err := db.DB().QueryRow("SELECT count(*) FROM entries WHERE title='Серия без сети' AND deleted_at IS NULL").Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatal("whole-series delete did not replace pending single delete", remaining, err)
+	}
+	click(t, page, "Покупки", true)
 	// Deliver the request to the real server, then drop only its response.
 	const purchaseURL = "**/homes/*/items"
 	if err := page.Route(purchaseURL, func(route playwright.Route) {

@@ -41,4 +41,44 @@ describe('offline edits', () => {
       method: 'DELETE', path: '/api/families/7/entries/12?version=1&occurrence=2026-12-16',
     });
   });
+  it('keeps new offline series and queues removed dates with the original POST', () => {
+    const remove = { ...event, input: undefined, occurrence: '2026-12-16' };
+    const saved = JSON.parse(JSON.stringify(compose(remove, event))) as Pending;
+    if (saved.kind !== 'entries') throw new Error('Expected calendar operation');
+    // A tab opened before the upgrade must send the same body and idempotency fingerprint.
+    const legacyBody = { ...saved.input, version: saved.version, occurrence: saved.occurrence };
+    expect(legacyBody.deletedOccurrences).toEqual(['2026-12-16']);
+    expect(JSON.stringify(legacyBody)).toBe(JSON.stringify(requestFor(saved).data));
+    expect(localEntries([], [saved], 7, user, range).map(e => e.entryDate)).toEqual(['2026-12-14', '2026-12-21']);
+    const rename = { ...event, input: { ...event.input!, title: 'Новое' } };
+    const edited = { ...common, ...compose(rename, saved)! };
+    const next = compose({ ...remove, occurrence: '2026-12-14' }, edited)!;
+    expect(requestFor({ ...common, ...next })).toMatchObject({
+      method: 'POST', path: '/api/families/7/entries',
+      data: { title: 'Новое', repeat: 'weekly', deletedOccurrences: ['2026-12-16', '2026-12-14'] },
+    });
+    expect(compose({ ...remove, occurrence: undefined }, saved)).toBeUndefined();
+    expect(() => compose({ ...rename, input: { ...rename.input, repeat: 'none' } }, saved)).toThrow();
+    expect(() => compose({ ...rename, input: { ...rename.input, endDate: '2026-12-15' } }, saved)).toThrow();
+  });
+  it('deleting the whole saved series supersedes a queued deletion of one date', () => {
+    const all = { ...event, id: 12, version: 3, input: undefined };
+    const one = { ...all, occurrence: '2026-12-16' };
+    const queued = { ...common, ...compose(all, one)! };
+    expect(requestFor(queued)).toMatchObject({ method: 'DELETE', path: '/api/families/7/entries/12?version=3&occurrence=' });
+    expect(localEntries(localEntries([], [{ ...event, id: 12 }], 7, user, range), [queued], 7, user, range)).toEqual([]);
+    expect(() => compose(all, { ...one, attempted: true })).toThrow();
+  });
+  it('keeps a moved occurrence distinct from the rest of the series', () => {
+    const moved = { ...event, id: 12, occurrence: '2026-12-16', input: { ...event.input!, repeat: 'none', entryDate: '2026-12-17', endDate: '2026-12-17' } };
+    const [preview] = localEntries([], [moved], 7, user, range);
+    expect(preview.pendingOccurrence).toBe('2026-12-16');
+    const remove = compose({ ...moved, input: undefined, occurrence: preview.pendingOccurrence }, moved)!;
+    expect(requestFor({ ...common, ...remove }).path).toContain('occurrence=2026-12-16');
+    expect(() => compose({ ...event, id: 12 }, moved)).toThrow();
+    expect(() => compose({ ...moved, input: { ...moved.input, repeat: 'daily' } }, moved)).toThrow();
+    expect(compose({ ...moved, input: { ...moved.input, title: 'Новое' } }, moved)).toMatchObject({
+      occurrence: '2026-12-16', input: { title: 'Новое', repeat: 'none' },
+    });
+  });
 });

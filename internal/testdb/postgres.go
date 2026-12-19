@@ -19,8 +19,9 @@ func New(t *testing.T) (*store.Postgres, string) {
 	if databaseURL == "" {
 		port := freePort(t)
 		runtimePath := t.TempDir()
+		// Telegram receipts include emoji even when the host locale uses WIN1251.
 		postgres := embeddedPostgres.NewDatabase(embeddedPostgres.DefaultConfig().
-			Version(embeddedPostgres.V16).
+			Version(embeddedPostgres.V16).Encoding("UTF8").
 			Username("postgres").Password("postgres").Database("postgres").
 			Port(uint32(port)).RuntimePath(runtimePath).BinariesPath(runtimePath))
 		if err := postgres.Start(); err != nil {

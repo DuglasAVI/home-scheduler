@@ -16,13 +16,14 @@ export type Entry = {
   remindMinutes: number | null;
   seriesStart?: string;
   seriesEnd?: string;
+  pendingOccurrence?: string;
   color: string;
   version: number;
   createdBy: string;
   updatedBy: string;
   updatedAt: string;
 };
-export type EntryInput = Omit<Entry, 'seriesStart' | 'seriesEnd' | 'color' | 'id' | 'familyId' | 'createdBy' | 'updatedBy' | 'updatedAt'> & { occurrence?: string };
+export type EntryInput = Omit<Entry, 'seriesStart' | 'seriesEnd' | 'pendingOccurrence' | 'color' | 'id' | 'familyId' | 'createdBy' | 'updatedBy' | 'updatedAt'> & { occurrence?: string };
 export type Revision = { id: number; action: string; actor: string; createdAt: string };
 export type TelegramSettings = {
   id: number;

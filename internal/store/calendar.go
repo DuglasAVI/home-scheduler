@@ -240,6 +240,10 @@ func (p *Postgres) CreateEntry(ctx context.Context, familyID, userID int64, in c
 }
 
 func insertEntry(ctx context.Context, tx *sql.Tx, familyID, userID int64, in calendar.EntryInput) (calendar.Entry, error) {
+	// Bound the number of splits (including trash and history) in a single request.
+	if len(in.DeletedOccurrences) > 64 || len(in.DeletedOccurrences) > 0 && in.Occurrence != "" {
+		return calendar.Entry{}, calendar.ErrValidation
+	}
 	var err error
 	if err = checkCalendar(ctx, tx, familyID, in.CalendarID); err != nil {
 		return calendar.Entry{}, err
@@ -260,6 +264,20 @@ func insertEntry(ctx context.Context, tx *sql.Tx, familyID, userID int64, in cal
 		`INSERT INTO entry_revisions (entry_id, family_id, actor_id, action, new_data)
 		 VALUES ($1,$2,$3,'create',$4)`, id, familyID, userID, entryJSON(e)); err != nil {
 		return calendar.Entry{}, err
+	}
+	// Create and remove offline occurrences atomically, just like individual
+	// deletions. A retry of the original POST cannot create duplicate trash.
+	for _, day := range in.DeletedOccurrences {
+		if day == "" {
+			return calendar.Entry{}, calendar.ErrValidation
+		}
+		if err := trashEntry(ctx, tx, e, userID, day); err != nil {
+			return calendar.Entry{}, err
+		}
+		e, err = getEntry(ctx, tx, id, false)
+		if err != nil {
+			return calendar.Entry{}, err
+		}
 	}
 	return e, nil
 }
@@ -283,6 +301,9 @@ func (p *Postgres) UpdateEntry(ctx context.Context, familyID, entryID, userID in
 // Telegram must consume the confirmation and apply the same versioned
 // calendar operation as the web client in a single transaction.
 func updateEntry(ctx context.Context, tx *sql.Tx, familyID, entryID, userID int64, in calendar.EntryInput) (calendar.Entry, error) {
+	if len(in.DeletedOccurrences) != 0 {
+		return calendar.Entry{}, calendar.ErrValidation
+	}
 	old, err := getEntry(ctx, tx, entryID, true)
 	if err != nil {
 		return calendar.Entry{}, err
@@ -345,23 +366,28 @@ func (p *Postgres) DeleteEntry(ctx context.Context, familyID, entryID, userID in
 	if old.Version != version {
 		return calendar.ErrConflict
 	}
+	if err := trashEntry(ctx, tx, old, userID, occurrence); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func trashEntry(ctx context.Context, tx *sql.Tx, old calendar.Entry, userID int64, occurrence string) error {
 	if occurrence != "" {
+		var err error
 		old, err = detachOccurrence(ctx, tx, old, occurrence, userID)
 		if err != nil {
 			return err
 		}
-		entryID = old.ID
 	}
-	if _, err = tx.ExecContext(ctx,
-		`UPDATE entries SET deleted_at=now(), updated_at=now(), updated_by=$2, version=version+1 WHERE id=$1`, entryID, userID); err != nil {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE entries SET deleted_at=now(), updated_at=now(), updated_by=$2, version=version+1 WHERE id=$1`, old.ID, userID); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx,
+	_, err := tx.ExecContext(ctx,
 		`INSERT INTO entry_revisions (entry_id, family_id, actor_id, action, old_data)
-		 VALUES ($1,$2,$3,'delete',$4)`, entryID, familyID, userID, entryJSON(old)); err != nil {
-		return err
-	}
-	return tx.Commit()
+		 VALUES ($1,$2,$3,'delete',$4)`, old.ID, old.FamilyID, userID, entryJSON(old))
+	return err
 }
 
 func (p *Postgres) EntryHistory(ctx context.Context, familyID, entryID int64) ([]calendar.Revision, error) {

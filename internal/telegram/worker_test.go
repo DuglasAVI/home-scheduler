@@ -35,9 +35,13 @@ func (f *fakeStore) DuePublications(context.Context, time.Time) ([]store.Publica
 func (f *fakeStore) ClaimPublication(context.Context, store.Publication) (bool, error) {
 	return true, nil
 }
-func (f *fakeStore) MarkPublicationSent(context.Context, int64, string, []int64) error { return nil }
-func (f *fakeStore) MarkPublicationSkipped(context.Context, int64, string) error       { return nil }
-func (f *fakeStore) MarkPublicationFailed(context.Context, int64, string, time.Duration, bool) error {
+func (f *fakeStore) RecordPublicationPart(context.Context, store.Publication, string, int64, bool) error {
+	return nil
+}
+func (f *fakeStore) MarkPublicationSkipped(context.Context, store.Publication, string) error {
+	return nil
+}
+func (f *fakeStore) MarkPublicationFailed(context.Context, store.Publication, string, time.Duration, bool) error {
 	return nil
 }
 func (f *fakeStore) ListEntries(context.Context, int64, string, string) ([]calendar.Entry, error) {

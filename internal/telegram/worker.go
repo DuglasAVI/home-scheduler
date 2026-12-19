@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
@@ -21,9 +22,9 @@ type Store interface {
 	ResetStaleSending(ctx context.Context) error
 	DuePublications(ctx context.Context, now time.Time) ([]store.Publication, error)
 	ClaimPublication(ctx context.Context, job store.Publication) (bool, error)
-	MarkPublicationSent(ctx context.Context, id int64, payload string, messageIDs []int64) error
-	MarkPublicationSkipped(ctx context.Context, id int64, payload string) error
-	MarkPublicationFailed(ctx context.Context, id int64, message string, retryAfter time.Duration, final bool) error
+	RecordPublicationPart(ctx context.Context, job store.Publication, payload string, messageID int64, last bool) error
+	MarkPublicationSkipped(ctx context.Context, job store.Publication, payload string) error
+	MarkPublicationFailed(ctx context.Context, job store.Publication, message string, retryAfter time.Duration, final bool) error
 	ListEntries(ctx context.Context, familyID int64, from, to string) ([]calendar.Entry, error)
 	ConnectTelegramChat(ctx context.Context, code string, chatID int64, title string) error
 	WorkerState(ctx context.Context, key string) (int64, error)
@@ -144,19 +145,30 @@ func (w *Worker) process(ctx context.Context, job store.Publication) error {
 	if err != nil {
 		return w.fail(ctx, job, err)
 	}
-	if len(entries) == 0 && job.SkipEmpty {
-		return w.store.MarkPublicationSkipped(ctx, job.ID, text)
+	const partLimit = 3500
+	parts := SplitMessage(text, partLimit)
+	if job.SentParts > 0 {
+		// Respect current calendar visibility on retry. Never blindly skip a
+		// different prefix or replay private data from an outdated snapshot.
+		previous := SplitMessage(job.Payload, partLimit)
+		n := job.SentParts
+		if n >= len(parts) || n >= len(previous) || !slices.Equal(previous[:n], parts[:n]) {
+			return w.store.MarkPublicationFailed(ctx, job, "schedule changed after partial delivery", 0, true)
+		}
+	} else if len(entries) == 0 && job.SkipEmpty {
+		return w.store.MarkPublicationSkipped(ctx, job, text)
 	}
-	parts := SplitMessage(text, 3500)
-	ids := make([]int64, 0, len(parts))
-	for _, part := range parts {
-		id, err := w.client.SendMessage(ctx, job.ChatID, part)
+	for job.SentParts < len(parts) {
+		id, err := w.client.SendMessage(ctx, job.ChatID, parts[job.SentParts])
 		if err != nil {
 			return w.fail(ctx, job, err)
 		}
-		ids = append(ids, id)
+		if err := w.store.RecordPublicationPart(ctx, job, text, id, job.SentParts+1 == len(parts)); err != nil {
+			return err
+		}
+		job.SentParts++
 	}
-	return w.store.MarkPublicationSent(ctx, job.ID, text, ids)
+	return nil
 }
 
 func (w *Worker) fail(ctx context.Context, job store.Publication, err error) error {
@@ -170,7 +182,7 @@ func (w *Worker) fail(ctx context.Context, job store.Publication, err error) err
 	if errors.As(err, &apiErr) && apiErr.Code >= 400 && apiErr.Code < 500 && apiErr.Code != 429 {
 		final = true
 	}
-	if markErr := w.store.MarkPublicationFailed(ctx, job.ID, err.Error(), retry, final); markErr != nil {
+	if markErr := w.store.MarkPublicationFailed(ctx, job, err.Error(), retry, final); markErr != nil {
 		return markErr
 	}
 	return err

@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strconv"
 	"time"
@@ -22,6 +21,8 @@ type Publication struct {
 	IncludePersonal bool
 	SkipEmpty       bool
 	Attempts        int
+	Payload         string
+	SentParts       int
 }
 
 func (p *Postgres) TelegramSettings(ctx context.Context, familyID int64) ([]calendar.TelegramSettings, error) {
@@ -150,7 +151,8 @@ func (p *Postgres) ResetStaleSending(ctx context.Context) error {
 
 func (p *Postgres) DuePublications(ctx context.Context, now time.Time) ([]Publication, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT p.id, p.telegram_chat_id, c.family_id, c.chat_id, p.kind, p.local_date, c.timezone, c.skip_empty, c.include_personal, p.attempts
+		`SELECT p.id, p.telegram_chat_id, c.family_id, c.chat_id, p.kind, p.local_date, c.timezone, c.skip_empty, c.include_personal, p.attempts,
+		 p.payload, jsonb_array_length(p.message_ids)
 		 FROM publications p JOIN telegram_chats c ON c.id=p.telegram_chat_id
 		 WHERE ((p.kind='daily' AND c.daily_enabled) OR (p.kind='weekly' AND c.weekly_enabled))
 		 AND p.status='pending' AND p.next_attempt_at<=$1 AND p.attempts<5 ORDER BY p.id LIMIT 20`, now)
@@ -163,7 +165,7 @@ func (p *Postgres) DuePublications(ctx context.Context, now time.Time) ([]Public
 		var job Publication
 		var date time.Time
 		if err := rows.Scan(&job.ID, &job.ChatRowID, &job.FamilyID, &job.ChatID, &job.Kind, &date,
-			&job.Timezone, &job.SkipEmpty, &job.IncludePersonal, &job.Attempts); err != nil {
+			&job.Timezone, &job.SkipEmpty, &job.IncludePersonal, &job.Attempts, &job.Payload, &job.SentParts); err != nil {
 			return nil, err
 		}
 		job.LocalDate = date.Format("2006-01-02")
@@ -173,9 +175,14 @@ func (p *Postgres) DuePublications(ctx context.Context, now time.Time) ([]Public
 }
 
 func (p *Postgres) ClaimPublication(ctx context.Context, job Publication) (bool, error) {
+	// Another chat may have taken a while to send. Leave this job pending if
+	// the settings used to build its schedule changed since DuePublications.
 	result, err := p.db.ExecContext(ctx,
-		`UPDATE publications SET status='sending', attempts=attempts+1, updated_at=now()
-		 WHERE id=$1 AND status='pending' AND attempts=$2 AND attempts<5 AND next_attempt_at<=now()`, job.ID, job.Attempts)
+		`UPDATE publications p SET status='sending', attempts=attempts+1, updated_at=now()
+		 FROM telegram_chats c WHERE p.id=$1 AND status='pending' AND attempts=$2 AND attempts<5 AND next_attempt_at<=now()
+		 AND c.id=p.telegram_chat_id AND c.include_personal=$3 AND c.skip_empty=$4
+		 AND ((p.kind='daily' AND c.daily_enabled) OR (p.kind='weekly' AND c.weekly_enabled))`,
+		job.ID, job.Attempts, job.IncludePersonal, job.SkipEmpty)
 	if err != nil {
 		return false, err
 	}
@@ -183,30 +190,33 @@ func (p *Postgres) ClaimPublication(ctx context.Context, job Publication) (bool,
 	return count == 1, err
 }
 
-func (p *Postgres) MarkPublicationSent(ctx context.Context, id int64, payload string, messageIDs []int64) error {
-	data, _ := json.Marshal(messageIDs)
-	_, err := p.db.ExecContext(ctx,
-		`UPDATE publications SET status='sent', payload=$2, message_ids=$3, last_error='', sent_at=now(), updated_at=now() WHERE id=$1`,
-		id, payload, data)
-	return err
+// Record each confirmed part before sending the next one. Finishing the last
+// part and switching to sent must be a single write, including after a retry.
+func (p *Postgres) RecordPublicationPart(ctx context.Context, job Publication, payload string, messageID int64, last bool) error {
+	return p.db.QueryRowContext(ctx,
+		`UPDATE publications SET payload=$2, message_ids=message_ids || jsonb_build_array($3::bigint),
+		 status=CASE WHEN $4 THEN 'sent' ELSE 'sending' END,
+		 sent_at=CASE WHEN $4 THEN now() END, last_error='', updated_at=now()
+		 WHERE id=$1 AND status='sending' AND attempts=$5 AND jsonb_array_length(message_ids)=$6 RETURNING id`,
+		job.ID, payload, messageID, last, job.Attempts+1, job.SentParts).Scan(&job.ID)
 }
 
-func (p *Postgres) MarkPublicationSkipped(ctx context.Context, id int64, payload string) error {
-	_, err := p.db.ExecContext(ctx,
-		`UPDATE publications SET status='skipped', payload=$2, updated_at=now() WHERE id=$1`, id, payload)
-	return err
+func (p *Postgres) MarkPublicationSkipped(ctx context.Context, job Publication, payload string) error {
+	return p.db.QueryRowContext(ctx,
+		`UPDATE publications SET status='skipped', payload=$2, updated_at=now()
+		 WHERE id=$1 AND status='sending' AND attempts=$3 RETURNING id`, job.ID, payload, job.Attempts+1).Scan(&job.ID)
 }
 
-func (p *Postgres) MarkPublicationFailed(ctx context.Context, id int64, message string, retryAfter time.Duration, final bool) error {
+func (p *Postgres) MarkPublicationFailed(ctx context.Context, job Publication, message string, retryAfter time.Duration, final bool) error {
 	status := "pending"
 	if final {
 		status = "failed"
 	}
-	_, err := p.db.ExecContext(ctx,
+	return p.db.QueryRowContext(ctx,
 		`UPDATE publications SET status=$2, last_error=$3,
-		 next_attempt_at=now()+make_interval(secs => $4), updated_at=now() WHERE id=$1`,
-		id, status, message, retryAfter.Seconds())
-	return err
+		 next_attempt_at=now()+make_interval(secs => $4), updated_at=now()
+		 WHERE id=$1 AND status='sending' AND attempts=$5 RETURNING id`,
+		job.ID, status, message, retryAfter.Seconds(), job.Attempts+1).Scan(&job.ID)
 }
 
 func (p *Postgres) WorkerState(ctx context.Context, key string) (int64, error) {

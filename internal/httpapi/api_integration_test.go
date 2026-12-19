@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -210,6 +211,88 @@ func id(value int64) string {
 	return strconv.FormatInt(value, 10)
 }
 
+func TestMultipartPublicationResume(t *testing.T) {
+	db, _ := testdb.New(t)
+	ctx := context.Background()
+	user, _, err := auth.NewService(db).Register(ctx, "multipart", "password123", seedInvite(t, db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	family, err := db.CreateFamily(ctx, user.ID, "Parts", "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(24 * time.Hour)
+	date := now.Format(time.DateOnly)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.DB().Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO telegram_chats(family_id,chat_id,daily_enabled,daily_time,timezone)
+		VALUES ($1,101,true,'00:00','UTC'),($1,102,true,'00:00','UTC')`, family.ID)
+	exec(`INSERT INTO entries(family_id,created_by,updated_by,title,entry_date,end_date)
+		SELECT $1,$2,$2,n::text || repeat('я',150),$3,$3 FROM generate_series(1,50) n`, family.ID, user.ID, date)
+	received := map[int64][]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m struct {
+			Chat int64  `json:"chat_id"`
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
+			t.Error(err)
+			return
+		}
+		received[m.Chat] = append(received[m.Chat], m.Text)
+		n := len(received[m.Chat])
+		if n == 2 {
+			w.WriteHeader(429)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":429,"parameters":{"retry_after":90}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]int{"message_id": n}})
+	}))
+	defer server.Close()
+	run := func() {
+		worker := telegram.NewWorker(db, telegram.NewClient("test-token", server.URL), "")
+		worker.SetNow(func() time.Time { return now })
+		worker.RunOnce(ctx)
+	}
+	check := func(chat int64, status, ids string) string {
+		t.Helper()
+		var state, payload, messages string
+		err := db.DB().QueryRow(`SELECT p.status,p.payload,p.message_ids::text FROM publications p
+			JOIN telegram_chats c ON c.id=p.telegram_chat_id WHERE c.chat_id=$1 AND p.local_date=$2`, chat, date).Scan(&state, &payload, &messages)
+		if err != nil || state != status || messages != ids {
+			t.Fatalf("chat %d: status=%q ids=%q error=%v", chat, state, messages, err)
+		}
+		return payload
+	}
+	run()
+	parts := telegram.SplitMessage(check(101, "pending", "[1]"), 3500)
+	check(102, "pending", "[1]")
+	if len(parts) != 3 {
+		t.Fatal("expected 3 parts", len(parts))
+	}
+	// Recover a stale claim after a restart. No progress is held in memory.
+	exec(`UPDATE publications SET status='sending', updated_at=now()-interval '3 minutes'
+		WHERE telegram_chat_id=(SELECT id FROM telegram_chats WHERE chat_id=101)`)
+	run()
+	check(101, "sent", "[1, 3, 4]")
+	if !slices.Equal(received[101], []string{parts[0], parts[1], parts[1], parts[2]}) {
+		t.Error("did not resume at the failed part")
+	}
+	// If the delivered prefix changed, continuing by index would lose or repeat entries.
+	exec(`UPDATE entries SET title='Изменено' WHERE id=(SELECT min(id) FROM entries WHERE family_id=$1)`, family.ID)
+	exec(`UPDATE publications SET next_attempt_at=now() WHERE telegram_chat_id=(SELECT id FROM telegram_chats WHERE chat_id=102)`)
+	run()
+	check(102, "failed", "[1]")
+	if len(received[102]) != 2 || len(received[101]) != 4 {
+		t.Fatal("unexpected additional sends")
+	}
+}
+
 func TestTelegramRetryAndRecovery(t *testing.T) {
 	db, _ := testdb.New(t)
 	ctx := context.Background()
@@ -233,12 +316,21 @@ func TestTelegramRetryAndRecovery(t *testing.T) {
 		t.Fatalf("jobs: %v %v", jobs, err)
 	}
 	job := jobs[0]
+	if _, err := db.DB().Exec("UPDATE telegram_chats SET include_personal=true WHERE id=$1", chat); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := db.ClaimPublication(ctx, job); err != nil || claimed {
+		t.Fatalf("claimed with stale visibility: %v %v", claimed, err)
+	}
+	if _, err := db.DB().Exec("UPDATE telegram_chats SET include_personal=false WHERE id=$1", chat); err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []bool{true, false} {
 		if got, err := db.ClaimPublication(ctx, job); err != nil || got != want {
 			t.Fatalf("claim: %v %v", got, err)
 		}
 	}
-	if err := db.MarkPublicationFailed(ctx, job.ID, "retry", time.Minute, false); err != nil {
+	if err := db.MarkPublicationFailed(ctx, job, "retry", time.Minute, false); err != nil {
 		t.Fatal(err)
 	}
 	var seconds float64
