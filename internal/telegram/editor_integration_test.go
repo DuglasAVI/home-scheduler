@@ -96,7 +96,9 @@ func TestEditorTelegramMessages(t *testing.T) {
 	worker.EnableDictation(db, ai.Client{})
 	msg := &Message{From: User{ID: 4545}, Chat: Chat{ID: 4545, Type: "private"}}
 	send := func() [2]string {
-		if result := worker.shoppingPreview(ctx, msg, l, "Купить мандарины в категорию Новый год", nil); result != "" || len(buttons) != 1 {
+		msg.ID++
+		msg.Text = "Купить мандарины в категорию Новый год"
+		if result := worker.draft(ctx, msg, l); result != "" || len(buttons) != 1 {
 			t.Fatal(result)
 		}
 		return <-buttons

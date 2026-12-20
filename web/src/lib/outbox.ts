@@ -11,7 +11,7 @@ type Purchase = Pick<Item, 'title' | 'planned' | 'categoryId' | 'boughtAt'>;
 type Target = { family: number; id: number; version: number; title: string };
 export type Change = Target & (
   | { kind: 'entries'; input?: EntryInput & { deletedOccurrences?: string[] }; occurrence?: string; color: string; author: string }
-  | { kind: 'homes'; home: number; input?: Purchase; shoppingV2?: boolean }
+  | { kind: 'homes'; home: number; input?: Purchase; shoppingV2?: boolean; base?: Item; current?: Item; timezone?: string; retryKey?: string }
 );
 export type Pending = Change & { owner: number; key: string; attempted: boolean; confirmedAt?: number; error?: string; order?: number };
 
@@ -96,13 +96,17 @@ async function send(op: Pending, immediate: boolean) {
   try {
     await api(path, {
       ...(data ? jsonOptions(method, data) : { method }),
-      headers: { 'X-Scheduler-User': String(op.owner), 'Idempotency-Key': op.key },
+      headers: { 'X-Scheduler-User': String(op.owner), 'Idempotency-Key': op.kind === 'homes' ? op.retryKey ?? op.key : op.key },
     });
   } catch (reason) {
     if (!(reason instanceof ApiError)) throw reason;
     if ([0, 401, 408, 429].includes(reason.status) || reason.status >= 500) {
       notify();
       return 'retry';
+    }
+    if (reason.status === 409 && op.kind === 'homes' && op.input && reason.current?.id === op.id) {
+      store({ ...op, attempted: true, error: reason.message, current: reason.current });
+      return 'conflict';
     }
     if (immediate) {
       discard(op);
@@ -150,11 +154,16 @@ export function commit(client: QueryClient, owner: number, change: Change, offli
     const id = change.id || -(parseInt(key.slice(0, 12).replace('-', ''), 16) + 1);
     const op = { ...next, id, key, owner, attempted: false, order: previous?.order ?? Date.now(),
       shoppingV2: next.kind === 'homes' };
+    if (previous?.kind === 'homes' && op.kind === 'homes') op.base = previous.base ?? op.base;
     if (offline || !navigator.onLine || previous) {
       store(op, false);
       if (previous && slot(previous) !== slot(op)) localStorage.removeItem(slot(previous));
       notify();
-    } else if (await send(op, true) === 'sent') await refresh(client, [op]);
+    } else {
+      const result = await send(op, true);
+      if (result === 'sent') await refresh(client, [op]);
+      if (result === 'conflict') await client.invalidateQueries({ queryKey: [op.kind, owner, op.family] });
+    }
   });
 }
 
@@ -189,6 +198,8 @@ export function flush(client: QueryClient, owner: number, active: () => boolean)
       const result = await send(op, false);
       if (result === 'retry') break;
       if (result === 'sent') sent.push(op);
+      if (result === 'conflict' && op.kind === 'homes')
+        await client.invalidateQueries({ queryKey: [op.kind, owner, op.family] });
     }
     if (active()) await refresh(client, sent);
   });
@@ -255,5 +266,36 @@ export function localHomes(homes: Home[], changes: Pending[], family: number, us
     const bought = items.filter(i => i.boughtAt)
       .sort((a,b) => Date.parse(b.boughtAt!) - Date.parse(a.boughtAt!) || b.id - a.id);
     return { ...home, items: items.filter(i => !i.boughtAt), bought: bought.length ? bought : undefined };
+  });
+}
+
+// Reapply only fields the local user changed. Never turn somebody else's
+// purchase back into an active row as a side effect of a rename or move.
+export function rebasePurchase(op: Pending): Purchase | undefined {
+  if (op.kind !== 'homes' || !op.input || !op.current || !op.base) return;
+  const { current, base, input } = op;
+  const toggled = !!base.boughtAt !== !!input.boughtAt;
+  if (current.boughtAt && !(toggled && !input.boughtAt &&
+    base.boughtAt === current.boughtAt && base.buyer === current.buyer)) return;
+  const moved = base.categoryId !== input.categoryId || base.planned !== input.planned;
+  const title = base.title !== input.title ? input.title : current.title;
+  const { categoryId, planned } = moved ? input : current;
+  const boughtAt = toggled ? input.boughtAt : current.boughtAt;
+  if (current.title === title && current.categoryId === categoryId &&
+      current.planned === planned && !!current.boughtAt === !!boughtAt) return;
+  return { title, categoryId, planned, boughtAt };
+}
+
+export function resolvePurchase(op: Pending, retry: boolean) {
+  return locked(op.owner, async () => {
+    const saved = read<Pending>(slot(op));
+    if (op.kind !== 'homes' || saved?.kind !== 'homes' || !saved.error || !saved.current ||
+        saved.current.version !== op.current?.version || saved.retryKey !== op.retryKey) return;
+    if (!retry) return discard(saved);
+    const input = rebasePurchase(saved);
+    if (!input) return;
+    // Replace the same storage slot atomically, but use a fresh HTTP key.
+    store({ ...saved, base: saved.current, version: saved.current.version, current: undefined,
+      retryKey: crypto.randomUUID(), input, title: input.title, error: undefined, attempted: false });
   });
 }

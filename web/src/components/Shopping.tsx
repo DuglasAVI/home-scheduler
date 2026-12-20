@@ -6,10 +6,11 @@ import { useSession } from './Session';
 import { snapshot } from '../lib/snapshots';
 import { commit, localHomes, queuePurchases, type Home, type Item } from '../lib/outbox';
 import { listError, purchaseTime, splitShoppingList } from '../lib/shopping';
+import { useShoppingEvents } from '../lib/useShoppingEvents';
 import { Dialog } from './Dialog';
 import './shopping.css';
 
-type Props = { familyId: number; userId: number };
+type Props = { familyId: number; userId: number; timezone?: string };
 type Category = { id: number; name: string };
 type Change = { path: string; method: 'PUT' | 'POST'; data?: object }
   | { home: number; item?: Item; input: Pick<Item, 'title' | 'categoryId' | 'planned' | 'boughtAt'> };
@@ -19,7 +20,7 @@ export function homesQuery(user: number, family?: number, all = false) {
     '/api/families/' + family + '/homes?categories=1&bought=' + (all ? 'all' : 'recent'));
 }
 
-function useHomes({ familyId, userId }: Props) {
+function useHomes({ familyId, userId, timezone }: Props) {
   const client = useQueryClient();
   const { user, changes, offline } = useSession();
   const base = '/api/families/' + familyId + '/homes';
@@ -37,7 +38,7 @@ function useHomes({ familyId, userId }: Props) {
         const { item, home, input } = action;
         return commit(client, userId, {
           kind: 'homes', family: familyId, id: item?.id ?? 0, version: item?.version ?? 1,
-          title: input.title, home, input,
+          title: input.title, home, input, base: item, timezone,
         }, offline);
       }
       const { method, path, data } = action;
@@ -107,6 +108,7 @@ const destination = (id: number) => ({ planned: id === later, categoryId: Math.m
 export function Shopping(props: Props & { timezone: string }) {
   const { offline } = useSession();
   const { homes, categories, change, feedback, history } = useHomes(props);
+  useShoppingEvents(props.userId, props.familyId, offline);
   const client = useQueryClient();
   const [selected, setSelected] = useState(immediate);
   const [last, setLast] = useState<number>();
@@ -172,16 +174,16 @@ function HomeList({ home, selected, lists, change, history, family, timezone, la
   last?: number;
   setLast: (id?: number) => void;
 }) {
-  const { offline, changes } = useSession();
+  const { offline, changes, user } = useSession();
   const syncing = (item: Item) => changes.some(op => op.kind === 'homes' && op.family === family &&
-    op.home === home.id && op.id === item.id && !op.error && (!offline || op.attempted));
+    op.home === home.id && op.id === item.id && (op.error || !offline || op.attempted));
   const planned = selected === later;
   const items = home.items.filter(item => listOf(item) === selected);
   const bought = (home.bought ?? []).filter(item => listOf(item) === selected);
   const [expanded, setExpanded] = useState(true);
   const [visible, setVisible] = useState(5);
   const [paste, setPaste] = useState<string>();
-  const latest = bought.find(i => i.id === last);
+  const latest = bought.find(i => i.id === last && i.buyer === user.username);
   function toggle(item: Item) {
     const boughtAt = item.boughtAt ? undefined : new Date().toISOString();
     change.mutate({ home: home.id, item, input: { title: item.title, ...destination(selected), boughtAt } }, {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compose, localEntries, localHomes, requestFor, type Pending } from './outbox';
+import { compose, localEntries, localHomes, rebasePurchase, requestFor, type Pending } from './outbox';
 
 const user = { id: 8, username: 'test' };
 const range = { from: '2026-12-01', to: '2026-12-31' };
@@ -101,5 +101,33 @@ describe('offline edits', () => {
     expect(compose({ ...moved, input: { ...moved.input, title: 'Новое' } }, moved)).toMatchObject({
       occurrence: '2026-12-16', input: { title: 'Новое', repeat: 'none' },
     });
+  });
+});
+
+describe('concurrent shopping changes', () => {
+  const base = { id: 8, version: 1, title: 'Хлеб', categoryId: 0, planned: false, author: 'A' };
+  const change = { ...common, kind: 'homes' as const, home: 3, id: 8, base, current: { ...base, title: 'Батон', version: 2 } };
+  const boughtAt = '2026-12-19T13:00:00Z';
+  it('keeps the family rename while marking a purchase', () => {
+    expect(rebasePurchase({ ...change, input: { ...base, boughtAt } })).toEqual({
+      title: 'Батон', planned: false, categoryId: 0, boughtAt,
+    });
+  });
+  it('cannot overwrite another buyer or silently undo their purchase', () => {
+    const current = { ...base, version: 2, boughtAt, buyer: 'B' };
+    expect(rebasePurchase({ ...change, current, input: { ...base, boughtAt } })).toBeUndefined();
+    expect(rebasePurchase({ ...change, current, input: { ...base, title: 'Другой' } })).toBeUndefined();
+  });
+  it('cannot undo a later purchase after an offline restore', () => {
+    const original = { ...base, boughtAt, buyer: 'A' };
+    const restore = { ...change, base: original, input: base };
+    expect(rebasePurchase({ ...restore, current: { ...original, version: 3, buyer: 'B' } })).toBeUndefined();
+    expect(rebasePurchase({ ...restore, current: { ...original, version: 3, boughtAt: '2026-12-19T13:05:00Z' } })).toBeUndefined();
+    expect(rebasePurchase({ ...restore, current: { ...original, version: 2, title: 'Хлебцы' } }))
+      .toMatchObject({ title: 'Хлебцы', boughtAt: undefined });
+  });
+  it('keeps the latest destination on retry of a local edit', () => {
+    expect(rebasePurchase({ ...change, current: { ...base, categoryId: 7 }, input: { ...base, title: 'Ржаной' } }))
+      .toMatchObject({ title: 'Ржаной', categoryId: 7 });
   });
 });

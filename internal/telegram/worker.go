@@ -203,10 +203,24 @@ func (w *Worker) pollLoop(ctx context.Context) {
 	}
 	if w.assistant != nil && w.botID > 0 {
 		go w.receiptLoop(ctx)
+		go w.inboxLoop(ctx, false)
+		for i := 0; i < 2; i++ {
+			go w.inboxLoop(ctx, true)
+		}
 	}
-	offset, err := w.store.WorkerState(ctx, "telegram_update_offset")
-	if err != nil {
+	var offset int64
+	for ctx.Err() == nil {
+		saved, err := w.store.WorkerState(ctx, "telegram_update_offset")
+		if err == nil {
+			offset = saved
+			break
+		}
 		w.log.Error("read Telegram offset", "error", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
 	}
 	for ctx.Err() == nil {
 		updates, err := w.client.GetUpdates(ctx, offset)
@@ -230,11 +244,16 @@ func (w *Worker) pollLoop(ctx context.Context) {
 			w.log.Error("save poll time", "error", err)
 		}
 		for _, update := range updates {
-			offset = update.UpdateID + 1
-			w.handleUpdate(ctx, update)
-			if err := w.store.SetWorkerState(ctx, "telegram_update_offset", offset); err != nil {
-				w.log.Error("save Telegram offset", "error", err)
+			if err := w.acceptUpdate(ctx, update); err != nil {
+				w.log.Error("persist Telegram update")
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Second):
+				}
+				break
 			}
+			offset = update.UpdateID + 1
 		}
 	}
 }

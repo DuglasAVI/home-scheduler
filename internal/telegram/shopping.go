@@ -13,9 +13,6 @@ import (
 )
 
 var (
-	buyCommand = regexp.MustCompile(`(?i)^(?:пожалуйста[\s,]+)?(?:мне\s+|нам\s+)?(?:` +
-		`(?:(?:надо|нужно|необходимо|хочу|хотим)(?:\s+будет)?\s+)?купить|купи(?:те)?|давай(?:те)?\s+купим|` +
-		`добавь (?:в (?:список )?покупок|в покупки)|(?:(?:надо|нужно|необходимо)\s+)?запланир(?:уй(?:те)?|овать)[\s,]+(?:п[оу]купк[уи]|купить))(?:[\s,:.!?—-]+|$)(?:пожалуйста(?:[\s,]+|$))?`)
 	products = regexp.MustCompile(`(?i)(?:[,;\n]+\s*(?:и\s+)?|\s+и\s+)`)
 	decimal  = regexp.MustCompile(`([0-9]),([0-9])`)
 	homeHint = regexp.MustCompile(`(?:^| )(?:для дома |в дом |дом |на дачу|для дачи|в квартиру|для квартиры|на участок|на даче|в квартире|на дом)`)
@@ -315,10 +312,15 @@ func shoppingDraft(text string, homes []store.Home, categories []store.ShoppingC
 	key := categoryKey(label)
 	for _, c := range categories {
 		if categoryKey(c.Name) == key {
+			if d.CategoryID != 0 {
+				return d, list, true, msg
+			}
 			d.CategoryID = c.ID
 			d.CategoryName = c.Name
-			return d, c.Name, false, msg
 		}
+	}
+	if d.CategoryID != 0 {
+		return d, d.CategoryName, false, msg
 	}
 	switch key {
 	case "ближайшие", "ближайших", "обычные", "основные", "покупок":
@@ -331,34 +333,104 @@ func shoppingDraft(text string, homes []store.Home, categories []store.ShoppingC
 	return d, list, false, msg
 }
 
-func (w *Worker) shoppingPreview(ctx context.Context, m *Message, l store.DictationLink, text string, titles []string) string {
-	homes, err := w.assistant.db.Shopping(ctx, l.FamilyID)
+func (w *Worker) resolveBasket(ctx context.Context, r request, i ai.Intent) plan {
+	homes, err := w.assistant.db.Shopping(ctx, r.link.FamilyID)
 	if err != nil {
-		return unavailable
+		return answer(unavailable)
 	}
 	var d store.ShoppingDraft
-	var fallback bool
 	list, msg := "Ближайшие", ""
-	if titles != nil {
-		d, msg = plainShoppingDraft(titles, homes)
+	if i.Kind == "list" {
+		d, msg = plainShoppingDraft(i.Shopping.Titles, homes)
 	} else {
-		categories, err := w.assistant.db.ShoppingCategories(ctx, l.FamilyID)
+		cats, err := w.assistant.db.ShoppingCategories(ctx, r.link.FamilyID)
 		if err != nil {
-			return unavailable
+			return answer(unavailable)
 		}
-		d, list, fallback, msg = shoppingDraft(text, homes, categories)
+		if i.Kind == "purchase" {
+			var fallback bool
+			d, list, fallback, msg = shoppingDraft(r.text, homes, cats)
+			if msg == missingProduct && len(buyCommand.FindString(r.text)) < len(r.text) {
+				return answer(msg)
+			}
+			if fallback {
+				return clarify("Уточните название категории. Покупки не добавлены.")
+			}
+			if d.CategoryID == 0 && !d.Planned && strings.Contains(strings.ToLower(buyCommand.FindString(r.text)), "запланир") {
+				return clarify(unclear)
+			}
+		} else {
+			if i.Shopping.Home == "" && homeHint.MatchString(categoryKey(r.text)) {
+				return clarify(unknownHome)
+			}
+			if i.Shopping.Category == "" && !i.Shopping.Planned && categoryMarker.MatchString(r.text) {
+				return clarify("Уточните название категории. Покупки не добавлены.")
+			}
+			d, list, msg = modelBasket(i.Shopping, homes, cats)
+		}
+	}
+	if msg == missingProduct && i.Kind == "list" {
+		return answer(msg)
 	}
 	if msg != "" {
-		return msg
+		return clarify(msg)
 	}
-	token, err := w.assistant.db.SaveShoppingDraft(ctx, l.ID, d)
-	if err != nil {
-		return unavailable
-	}
+	text := fmt.Sprintf("🛒 %s · %s\nСемья: %s\n\n• %s\n\nДобавить в покупки? Подтвердите в течение 15 минут.", d.HomeName, list, r.link.Family, strings.Join(d.Titles, "\n• "))
+	return plan{draft: store.Draft{Shopping: &d}, reply: store.Reply{Text: text, Button: "✅ Добавить", Editor: true}}
+}
 
-	preview := fmt.Sprintf("🛒 %s · %s\nСемья: %s\n\n• %s\n\nДобавить в покупки? Подтвердите в течение 15 минут.", d.HomeName, list, l.Family, strings.Join(d.Titles, "\n• "))
-	if fallback {
-		preview = "Категория не найдена. Выбраны «Ближайшие».\n\n" + preview
+// Resolve names against this family only. A model cannot supply database IDs.
+func modelBasket(b ai.Basket, homes []store.Home, categories []store.ShoppingCategory) (store.ShoppingDraft, string, string) {
+	var d store.ShoppingDraft
+	if len(b.Titles) == 0 || len(b.Titles) > 20 {
+		return d, "", missingProduct
 	}
-	return w.sendPreview(ctx, m, token, preview, "✅ Добавить", true)
+	for _, title := range b.Titles {
+		if !store.ValidPurchaseTitle(title) {
+			return d, "", missingProduct
+		}
+		d.Titles = append(d.Titles, strings.TrimSpace(title))
+	}
+	for _, h := range homes {
+		if h.Archived {
+			continue
+		}
+		if (b.Home == "" && h.Main) || (b.Home != "" && categoryKey(h.Name) == categoryKey(b.Home)) {
+			if d.HomeID != 0 {
+				return d, "", unknownHome
+			}
+			d.HomeID, d.HomeName = h.ID, h.Name
+		}
+	}
+	if d.HomeID == 0 {
+		return d, "", unknownHome
+	}
+	if b.Category != "" {
+		for _, c := range categories {
+			if categoryKey(c.Name) == categoryKey(b.Category) {
+				if d.CategoryID != 0 || b.Planned {
+					return d, "", unclear
+				}
+				d.CategoryID, d.CategoryName = c.ID, c.Name
+			}
+		}
+		if d.CategoryID != 0 {
+			return d, d.CategoryName, ""
+		}
+		switch categoryKey(b.Category) {
+		case "ближайшие":
+			if b.Planned {
+				return d, "", unclear
+			}
+		case "запланированные":
+			b.Planned = true
+		default:
+			return d, "", "Уточните название категории. Покупки не добавлены."
+		}
+	}
+	d.Planned = b.Planned
+	if b.Planned {
+		return d, "Запланированные", ""
+	}
+	return d, "Ближайшие", ""
 }

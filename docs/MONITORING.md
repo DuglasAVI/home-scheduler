@@ -35,7 +35,7 @@ docker compose ps
 
 ## Обновление
 
-Сохраните в override сервиса worker настройки из `deploy/worker-monitor.yml`. При сборке обновите и тег образа worker. Сборка без этих изменений не знает про /service. После обновления проверьте `/healthz` и `/service`.
+В [серверном override](../DEPLOYMENT.md#подготовка-сервера) сохраните настройки из [worker-monitor.yml](../deploy/worker-monitor.yml), включая монтирование каталога со снимком состояния. При [выпуске](../DEPLOYMENT.md#обновление-действующего-сервера) обновляйте теги app и worker вместе. После обновления проверьте `/healthz` и `/service`.
 
 Для установки таймера нужны Python 3, curl, openssl и Docker. Установите `deploy/monitor.py` в `/opt/scheduler-monitor/`, `deploy/scheduler-owner` в `/usr/local/sbin/` с режимом 700. Создайте `/opt/scheduler-monitor` с режимом 700 и подкаталог `public` с режимом 755. В `/etc/default/scheduler-monitor` задайте MONITOR_IP равным публичному IPv4. Установите файлы service и timer в /etc/systemd/system, затем выполните `systemctl daemon-reload` и `systemctl enable --now scheduler-monitor.timer`. Скрипт рассчитан на Compose-проекты home-scheduler и scheduler-monitor с настройками по умолчанию.
 

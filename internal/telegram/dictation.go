@@ -2,9 +2,7 @@ package telegram
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,19 +20,18 @@ import (
 )
 
 type assistant struct {
-	db    *store.Postgres
-	ai    ai.Client
-	slots chan struct{}
+	db *store.Postgres
+	ai ai.Client
 }
 
 func (w *Worker) EnableDictation(db *store.Postgres, client ai.Client) {
-	w.assistant = &assistant{db: db, ai: client, slots: make(chan struct{}, 2)}
+	w.assistant = &assistant{db: db, ai: client}
 }
 
 const linkHelp = "Для диктовки откройте на сайте Настройки → Диктовка в Telegram → Подключить диктовку. Отправьте полученную команду мне в личном чате."
-const dictateHelp = "Пришлите голосовое до 30 секунд или текст с датой. Например, «Завтра в 17:00 забрать заказ, напомни за час». По умолчанию запишу в семейный календарь. Для личного скажите, например, «в календарь Работа».\n\nЧтобы изменить запись, напишите «Измени запись к логопеду на завтра, новое время 15:00».\n\nПришлите две или больше покупок через запятую или с новой строки, например «морковь, картофель, фарш говяжий». Предложу добавить их в «Ближайшие» основного дома.\n\nМожно указать дом, например «Купить в Город воду и бананы» или «Запланировать купить в Прио диван». Для отдельного списка добавьте «в категорию Новый год».\n\nДля распознавания речи и создания заметок используется Яндекс. Сохраню только после подтверждения. Отключить — /unlink."
+const dictateHelp = "Пришлите голосовое до 30 секунд или текст с датой. Например, «Завтра в 17:00 забрать заказ, напомни за час». По умолчанию запишу в семейный календарь. Для личного скажите, например, «в календарь Работа».\n\nЧтобы изменить запись, напишите «Измени запись к логопеду на завтра, новое время 15:00».\n\nПришлите две или больше покупок через запятую или с новой строки, например «морковь, картофель, фарш говяжий». Предложу добавить их в «Ближайшие» основного дома.\n\nМожно указать дом, например «Купить в Город воду и бананы» или «Запланировать купить в Прио диван». Для отдельного списка добавьте «в категорию Новый год».\n\nПростые команды обрабатываю локально. Голос и неоднозначный текст передаю Яндексу для разбора. Сохраню только после подтверждения. Отключить — /unlink."
 const disabled = "Распознавание пока выключено. Администратору нужно настроить ключ Яндекса."
-const unclear = "Не удалось однозначно разобрать заметку. Пришлите её заново с датой и одним событием. Если нужно напоминание, укажите, за сколько минут."
+const unclear = "Не удалось однозначно разобрать запрос. Уточните покупку или укажите одно событие с датой. Ничего не сохранено."
 const voiceLimit = "Пришлите голосовое сообщение Telegram до 30 секунд и до 1 МБ."
 
 func privateSender(m *Message) bool {
@@ -101,35 +98,9 @@ func (w *Worker) personal(ctx context.Context, m *Message) bool {
 		send(unavailable)
 		return true
 	}
-	localCommand := m.Voice == nil && (buyCommand.MatchString(text) || changeCommand.MatchString(text))
-	var titles []string
-	if m.Voice == nil && !localCommand {
-		titles = plainShoppingList(text)
-	}
-	if m.Voice != nil && !a.ai.Ready() {
-		send(disabled)
-		return true
-	}
-	if m.Voice != nil && (m.Voice.Duration < 0 || m.Voice.Duration > 30 || m.Voice.Size > 1_000_000 || m.Voice.FileID == "") {
-		send(voiceLimit)
-		return true
-	}
-	if len([]rune(text)) > 1000 {
-		send("Сократите текст до 1000 символов.")
-		return true
-	}
-	select {
-	case a.slots <- struct{}{}:
-		go func() {
-			defer func() { <-a.slots }()
-			job, cancel := context.WithTimeout(ctx, 45*time.Second)
-			defer cancel()
-			if msg := w.draft(job, m, l, text, titles); msg != "" {
-				send(msg)
-			}
-		}()
-	default:
-		send("Сейчас обрабатываю другие заметки. Повторите через минуту.")
+	// The poller queues private requests before reaching this synchronous path.
+	if msg := w.draft(ctx, m, l); msg != "" {
+		send(msg)
 	}
 	return true
 }
@@ -160,141 +131,40 @@ func (c *Client) voiceBytes(ctx context.Context, v *Voice) ([]byte, error) {
 	return b, nil
 }
 
-func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink, text string, titles []string) string {
-	a := w.assistant
-	loc, err := time.LoadLocation(l.Zone)
-	if err != nil {
+func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink) string {
+	p, _ := w.prepare(ctx, m, l, nil)
+	if p.reply.Button == "" {
+		return p.reply.Text
+	}
+	reply, err := w.assistant.db.StageReply(ctx, l.ID, nil, p.draft, p.reply)
+	if err != nil || w.deliver(ctx, m, reply) != nil {
 		return unavailable
 	}
-	now := w.now().In(loc)
-	calendars, err := a.db.MemberCalendars(ctx, l.FamilyID)
-	if err != nil {
-		return unavailable
-	}
-	own := []calendar.MemberCalendar{}
-	for _, c := range calendars {
-		if c.OwnerID == l.UserID && c.State == "active" {
-			own = append(own, c)
-		}
-	}
-	seconds := 0
-	if m.Voice != nil {
-		seconds = max(1, m.Voice.Duration)
-	}
-	local := m.Voice == nil && (titles != nil || buyCommand.MatchString(text) || changeCommand.MatchString(text))
-	var in calendar.EntryInput
-	if !local && m.Voice == nil {
-		in, local = ai.LocalBooking(text, now, own)
-	}
-	if !local && !a.ai.Ready() {
-		return disabled
-	}
-	if local {
-		err = a.db.ReserveLocalCommand(ctx, m.From.ID, m.ID)
-	} else {
-		err = a.db.ReserveAI(ctx, m.From.ID, m.ID, seconds)
-	}
-	switch {
-	case errors.Is(err, store.ErrLimit) && local:
-		return "Слишком много текстовых команд. Повторите через минуту."
-	case errors.Is(err, store.ErrLimit):
-		return "Достигнут лимит диктовки. Попробуйте позже или создайте заметку на сайте."
-	case errors.Is(err, store.ErrDuplicate):
-		return ""
-	case err != nil:
-		return unavailable
-	}
-	if m.Voice != nil {
-		b, e := w.client.voiceBytes(ctx, m.Voice)
-		if e != nil {
-			return voiceLimit
-		}
-		text, err = a.ai.Transcribe(ctx, b)
-		if errors.Is(err, ai.ErrUnclear) {
-			return unclear
-		}
-		if err != nil {
-			w.log.Warn("SpeechKit", "error", err)
-			return "Не удалось распознать речь. Попробуйте текстом."
-		}
-	}
-	charge := func(cost int64) {
-		if local {
-			return
-		}
-		cost += int64((seconds+14)/15) * 162600
-		if a.db.ChargeAI(ctx, m.From.ID, m.ID, cost) != nil {
-			w.log.Warn("AI usage adjustment failed")
-		}
-	}
-	text = strings.TrimSpace(text)
-	if changeCommand.MatchString(text) {
-		charge(0)
-		return w.changePreview(ctx, m, l, text, now, own)
-	}
-	if titles != nil || buyCommand.MatchString(text) {
-		charge(0)
-		return w.shoppingPreview(ctx, m, l, text, titles)
-	}
-	if !local {
-		var cost int64
-		in, cost, err = a.ai.Parse(ctx, text, now, own)
-		if cost > 0 || (cost == 0 && err == nil) {
-			charge(cost)
-		}
-	}
-	if errors.Is(err, ai.ErrFormat) {
-		w.log.Warn("AI returned invalid draft format")
-		return "Сервис вернул некорректный формат заметки. Запись не создана. Попробуйте ещё раз."
-	}
-	if errors.Is(err, ai.ErrCalendar) {
-		return "Не нашёл этот календарь. Назовите свой личный календарь точнее или выберите семейный."
-	}
-	if errors.Is(err, ai.ErrUnclear) {
-		w.log.Warn("Dictation rejected", "reason", err, "voice", m.Voice != nil)
-		return unclear
-	}
-	if err != nil {
-		w.log.Warn("AI parse", "error", err)
-		return "Сервис разбора заметок недоступен. Попробуйте позже."
-	}
-	name := "Семейный"
-	for _, c := range own {
-		if c.ID == in.CalendarID {
-			name = c.Name
-		}
-	}
-	token, err := a.db.SaveDraft(ctx, l.ID, in)
-	if err != nil {
-		return unavailable
-	}
-	return w.sendPreview(ctx, m, token, preview(in, l, name), "✅ Создать", true)
+	return ""
 }
-func (w *Worker) sendPreview(ctx context.Context, m *Message, token, body, button string, allowEditor bool) string {
+
+func (w *Worker) sendPreview(ctx context.Context, m *Message, r store.Reply) error {
+	token, body, button := r.Token, r.Text, r.Button
 	buttons := [][]map[string]any{
 		{{"text": button, "callback_data": "note:save:" + token}, {"text": "Отмена", "callback_data": "note:cancel:" + token}},
 		{{"text": "Передиктовать", "callback_data": "note:edit:" + token}},
 	}
 	var handle string
-	if u, err := url.Parse(strings.TrimSpace(w.publicURL)); allowEditor && err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && w.botID > 0 && w.assistant != nil {
-		var random [16]byte
-		if _, err = rand.Read(random[:]); err != nil {
-			return unavailable
-		}
-		handle = hex.EncodeToString(random[:])
+	if u, err := url.Parse(strings.TrimSpace(w.publicURL)); r.Handle != "" && err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && w.botID > 0 && w.assistant != nil {
+		handle = r.Handle
 		link := u.ResolveReference(&url.URL{Path: "/miniapp/editor/", RawQuery: "draft=" + handle})
 		buttons[1] = append([]map[string]any{{"text": "✏️ Редактировать", "web_app": map[string]string{"url": link.String()}}}, buttons[1]...)
 	}
 	var sent Message
 	err := w.client.call(ctx, "sendMessage", map[string]any{"chat_id": m.Chat.ID, "text": body, "disable_web_page_preview": true, "reply_markup": map[string]any{"inline_keyboard": buttons}}, &sent)
 	if err != nil {
-		return unavailable
+		return err
 	}
 	if handle != "" && (sent.ID <= 0 || w.assistant.db.BindEditor(ctx, token, handle, w.botID, sent.ID) != nil) {
 		w.log.Warn("Could not bind Telegram editor")
-		return "Редактор временно недоступен. Подтвердите или отмените черновик в чате."
+		_, _ = w.client.SendMessage(ctx, m.Chat.ID, "Редактор временно недоступен. Подтвердите или отмените черновик в чате.")
 	}
-	return ""
+	return nil
 }
 
 func preview(in calendar.EntryInput, l store.DictationLink, name string) string {

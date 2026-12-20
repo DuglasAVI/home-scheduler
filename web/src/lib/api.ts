@@ -1,5 +1,6 @@
+import type { Item } from './outbox';
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public current?: Item) {
     super(message);
   }
 }
@@ -38,7 +39,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     if (response.status === 401 && path !== '/api/login') {
       window.dispatchEvent(new Event('scheduler:unauthorized'));
     }
-    throw new ApiError(response.status, data.error || (response.status === 429 ? 'Слишком много запросов. Попробуйте через минуту.' : 'Не удалось выполнить запрос'));
+    throw new ApiError(response.status, data.error || (response.status === 429 ? 'Слишком много запросов. Попробуйте через минуту.' : 'Не удалось выполнить запрос'), data.current);
   }
   return data as T;
 }

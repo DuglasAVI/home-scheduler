@@ -2,7 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { useQueryClient } from '@tanstack/react-query';
 import { CloudOff, RefreshCw } from 'lucide-react';
 import { api, jsonOptions } from '../lib/api';
-import { discard, flush, isQueueKey, pending, type Pending } from '../lib/outbox';
+import { purchaseTime } from '../lib/shopping';
+import { discard, flush, isQueueKey, pending, rebasePurchase, resolvePurchase, type Pending } from '../lib/outbox';
 import { forget, remember, remembered, sessionKey } from '../lib/snapshots';
 import type { User } from '../lib/types';
 import { AuthScreen } from './AuthScreen';
@@ -138,7 +139,8 @@ export function Session({ children }: { children: ReactNode }) {
         {storageError && <span>Не хватает места для офлайн-копии</span>}
         <button className="text-button" onClick={sync}><RefreshCw size={15}/>Синхронизировать</button>
       </div>
-      {changes.filter(op => op.error).map(op => <details key={op.key}>
+      {changes.filter(op => op.error).map(op => op.kind === 'homes' && op.current ?
+        <PurchaseConflict key={op.key} op={op} sync={sync} offline={offline}/> : <details key={op.key}>
         <summary>Не отправлено · {op.title} · {op.error}</summary>
         <p>Показана версия сервера. Скопируйте нужные данные и внесите изменения заново.</p>
         {op.kind === 'entries' && op.input && <p>{op.input.entryDate} {op.input.startTime} {op.input.notes}</p>}
@@ -147,4 +149,35 @@ export function Session({ children }: { children: ReactNode }) {
     </aside>}
     {children}
   </SessionContext.Provider>;
+}
+
+function PurchaseConflict({ op, sync, offline }: { op: Pending; sync: () => Promise<void>; offline: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  if (op.kind !== 'homes' || !op.current || !op.input) return null;
+  const { current, input } = op;
+  const next = rebasePurchase(op);
+  const apply = async (retry: boolean) => {
+    setBusy(true);
+    try {
+      await resolvePurchase(op, retry);
+      if (retry && !offline) await sync();
+    } catch (reason) { setError((reason as Error).message); }
+    finally { setBusy(false); }
+  };
+  return <section className="purchase-conflict" role="status">
+    <strong>{current.title} · {current.boughtAt
+      ? 'Уже куплено · ' + current.buyer + ' · ' + purchaseTime(current.boughtAt, op.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
+      : 'Список изменился'}</strong>
+    {next ? <p>{input.boughtAt ? 'Вы отметили покупку до обновления списка.'
+      : input.title !== op.base?.title ? 'Ваше название — ' + input.title : 'Вы изменили список для этой покупки.'}</p>
+      : input.title !== current.title && <p>Ваш вариант — {input.title}</p>}
+    <button className="text-button" disabled={busy} onClick={() => void apply(false)}>
+      {next ? 'Оставить как есть' : 'Понятно'}
+    </button>
+    {next && <button className="text-button" disabled={busy} onClick={() => void apply(true)}>
+      {next.boughtAt ? 'Отметить купленным' : 'Применить мою правку'}
+    </button>}
+    {error && <p role="alert">{error}</p>}
+  </section>;
 }

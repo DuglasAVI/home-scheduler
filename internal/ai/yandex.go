@@ -77,6 +77,7 @@ const instruction = `Ты разбираешь одну русскую заме�
 Слова «поставь напоминание», «создай карточку» и подобные — команда создать одну запись, не включай их в title. Сохрани в title действие и объект. Текст после «добавь в заметку» или «в примечании укажи» относится к notes. Даты в notes не меняют дату события. «Напомни за час» относится к этой же карточке, remindMinutes=60. Не придумывай время события по интервалу напоминания. Дату вычисли по now. Без даты, при неоднозначности или нескольких задачах верни {"unclear":true}. Без времени startTime пустая строка. endDate включительно только для нескольких дней. По умолчанию calendar="" (семейный), даже для работы, спорта и фразы «добавь в календарь». Не выбирай по теме заметки. Только если явно назван другой календарь («в календарь X», «в рабочий календарь»), верни его точное имя из calendars. Если явно указан неизвестный календарь, верни unclear. Напоминание только по явной просьбе, в минутах до начала, 0 в момент события. Повторы none, daily, weekdays, weekly (weekdays массив номеров дней с понедельника 1 до воскресенья 7), monthly, yearly. entryDate для повтора — первое событие. until дата окончания повтора либо пустая строка.`
 
 type proposal struct {
+	Kind      string `json:"kind"`
 	Title     string `json:"title"`
 	Notes     string `json:"notes"`
 	EntryDate string `json:"entryDate"`
@@ -123,15 +124,9 @@ func calendarRequest(text string, calendars []calendar.MemberCalendar) (bool, st
 func parse(raw string, calendars []calendar.MemberCalendar, allowPersonal bool, named string) (calendar.EntryInput, error) {
 	var p proposal
 	var in calendar.EntryInput
-	// Alice may wrap a single JSON document in a plain or language-tagged Markdown fence.
-	raw = strings.TrimSpace(raw)
-	const fence = "```"
-	if strings.HasPrefix(raw, fence) {
-		header, body, ok := strings.Cut(raw, "\n")
-		if !ok || (strings.TrimSpace(header) != fence && !strings.EqualFold(strings.TrimSpace(header), fence+"json")) || !strings.HasSuffix(body, fence) {
-			return in, ErrFormat
-		}
-		raw = strings.TrimSuffix(body, fence)
+	raw, err := document(raw)
+	if err != nil {
+		return in, err
 	}
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -180,35 +175,23 @@ func LocalBooking(text string, now time.Time, calendars []calendar.MemberCalenda
 	return d.bookingDraft()
 }
 
-// Parse returns the usage estimate in millionths of a rouble for Alice AI LLM Flash.
-// Zero on success means local parsing. Negative means missing usage data. The caller then retains the reservation.
+// Parse is the calendar-only entry point.
 func (c Client) Parse(ctx context.Context, text string, now time.Time, calendars []calendar.MemberCalendar) (calendar.EntryInput, int64, error) {
-	var empty calendar.EntryInput
-	d, err := splitDictation(text, now)
-	if err != nil {
-		return empty, 0, err
+	if in, ok := LocalBooking(text, now, calendars); ok {
+		return in, 0, nil
 	}
-	text = d.text
-	allowPersonal, named := calendarRequest(text, calendars)
-	if !allowPersonal {
-		if in, ok := d.bookingDraft(); ok {
-			return in, 0, nil
-		}
+	result, cost, err := c.Interpret(ctx, text, now, calendars)
+	if err == nil && result.Kind != "calendar" {
+		err = ErrUnclear
 	}
-	names := []string{}
-	for _, cal := range calendars {
-		if allowPersonal && cal.State == "active" {
-			names = append(names, cal.Name)
-		}
-	}
-	data, _ := json.Marshal(map[string]any{"now": now.Format(time.RFC3339), "weekday": now.Weekday().String(), "calendars": names, "text": text})
-	if len(data)+len(instruction) > 5500 {
-		return empty, 0, ErrUnclear
-	}
+	return result.Entry, cost, err
+}
+
+func (c Client) complete(ctx context.Context, data []byte) (string, int64, error) {
 	body, _ := json.Marshal(map[string]any{
 		"model":       "gpt://" + c.Folder + "/aliceai-llm-flash",
-		"messages":    []map[string]string{{"role": "system", "content": instruction}, {"role": "user", "content": string(data)}},
-		"temperature": 0, "max_tokens": 450, "stream": false,
+		"messages":    []map[string]string{{"role": "system", "content": intentInstruction + instruction}, {"role": "user", "content": string(data)}},
+		"temperature": 0, "max_tokens": 800, "stream": false,
 	})
 	var response struct {
 		Choices []struct{ Message struct{ Content string } }
@@ -218,18 +201,14 @@ func (c Client) Parse(ctx context.Context, text string, now time.Time, calendars
 		}
 	}
 	if err := c.post(ctx, "https://ai.api.cloud.yandex.net/v1/chat/completions", "application/json", body, &response); err != nil {
-		return empty, 0, err
+		return "", 0, err
 	}
 	if len(response.Choices) == 0 {
-		return empty, 0, ErrFormat
-	}
-	in, err := parse(response.Choices[0].Message.Content, calendars, allowPersonal, named)
-	if err == nil {
-		err = d.apply(&in)
+		return "", 0, ErrFormat
 	}
 	cost := int64(-1)
 	if response.Usage.Input > 0 && response.Usage.Output > 0 {
 		cost = response.Usage.Input*100 + response.Usage.Output*200
 	}
-	return in, cost, err
+	return response.Choices[0].Message.Content, cost, nil
 }

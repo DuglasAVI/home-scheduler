@@ -52,7 +52,7 @@ func TestDictation(t *testing.T) {
 	if err = os.WriteFile(key, []byte("fake"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var speechCalls atomic.Int32
+	var speechCalls, modelCalls atomic.Int32
 	tokenCh := make(chan string, 2)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -127,6 +127,17 @@ func TestDictation(t *testing.T) {
 				body = `{"result":"Купить яйца 2 пачки колбасы и хлеб"}`
 			}
 		case "ai.api.cloud.yandex.net":
+			modelCalls.Add(1)
+			for needle, raw := range map[string]string{
+				"груминг":       `{"kind":"calendar","title":"Записать собаку на груминг","entryDate":"2026-12-16"}`,
+				"яйца огурцы":   `{"kind":"shopping","titles":["яйца","огурцы","хлеб"]}`,
+				"пачки колбасы": `{"kind":"shopping","titles":["яйца","2 пачки колбасы","хлеб"]}`,
+			} {
+				if strings.Contains(string(data), needle) {
+					body = fmt.Sprintf(`{"choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":100,"completion_tokens":30}}`, raw)
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+				}
+			}
 			if strings.Contains(string(data), "купить корм") {
 				if strings.Contains(string(data), "вторник") || !strings.Contains(string(data), "2026-12-16 купить корм") {
 					t.Error("notes leaked into scheduling", string(data))
@@ -200,7 +211,7 @@ func TestDictation(t *testing.T) {
 		t.Fatal("no grooming draft")
 	}
 	n, v, total, err = db.AIStats(ctx)
-	if err != nil || n != 2 || v != 2 || total != 395200 {
+	if err != nil || n != 2 || v != 2 || total != 411200 {
 		t.Fatal(n, v, total, err)
 	}
 	worker.handleUpdate(ctx, Update{Callback: cb})
@@ -299,6 +310,9 @@ func TestDictation(t *testing.T) {
 		if _, err = db.FinishDraft(ctx, tg, token, true); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatal(action, err)
 		}
+	}
+	if modelCalls.Load() != 5 || speechCalls.Load() != 4 {
+		t.Fatal("model and voice", modelCalls.Load(), speechCalls.Load())
 	}
 	// The five messages above exhaust the per-minute quota.
 	if err = db.ReserveAI(ctx, tg, 15, 0); !errors.Is(err, store.ErrLimit) {

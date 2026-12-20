@@ -290,3 +290,8 @@ input[type='checkbox'] { width: 22px; min-height: 22px; accent-color: var(--bran
 .service-invite { min-width: 0; }
 .auth-note .service-invite { margin-top: 24px; border-top: 1px solid currentColor; padding-top: 16px; }
 .service-invite .secret-code output { font: 15px monospace; }
+
+.purchase-conflict { max-width: 760px; margin: 8px auto; padding: 10px 12px; background: var(--primitive-paper); border-radius: 8px; }
+.purchase-conflict strong { display: block; line-height: 1.5; }
+.purchase-conflict p { margin: 6px 0; }
+.purchase-conflict button { min-height: 44px; margin-right: 12px; }

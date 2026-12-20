@@ -82,7 +82,11 @@ func TestShopping(t *testing.T) {
 	if done := history(); len(done) != 1 || done[0].Buyer != "ShopBob" || done[0].Author != "ShopAlice" || done[0].BoughtAt == nil || done[0].Version != 3 {
 		t.Fatal("legacy purchase", done)
 	}
-	a.call("PUT", url, map[string]any{"title": "Столик", "version": 2}, nil, 409)
+	var conflict struct{ Current store.Purchase }
+	a.call("PUT", url, map[string]any{"title": "Столик", "version": 2}, &conflict, 409)
+	if conflict.Current.ID != i.ID || conflict.Current.Buyer != "ShopBob" || conflict.Current.Version != 3 || conflict.Current.BoughtAt == nil {
+		t.Fatal("missing conflict snapshot", conflict)
+	}
 	a.call("PUT", url, map[string]any{"title": "Столик", "version": 3}, nil, 204)
 	if len(history()) != 0 || len(get()[1].Items) != 1 {
 		t.Fatal("undo")
@@ -124,6 +128,13 @@ func TestShopping(t *testing.T) {
 	a.call("DELETE", target, nil, nil, 409)
 	a.call("PUT", house+"/items/"+id(board.Homes[1].Items[0].ID), map[string]any{"title": "Гирлянда", "version": 1, "planned": true}, nil, 204)
 	a.call("DELETE", target, nil, nil, 204)
+	moved := board.Homes[1].Items[0]
+	var stale struct{ Current store.Purchase }
+	b.call("PUT", house+"/items/"+id(moved.ID), map[string]any{"title": moved.Title, "categoryId": category.ID, "version": moved.Version, "boughtAt": bought}, &stale, 409)
+	if stale.Current.ID != moved.ID || !stale.Current.Planned || stale.Current.CategoryID != 0 || stale.Current.Version != moved.Version+1 {
+		t.Fatal("stale destination", stale)
+	}
+	b.call("PUT", house+"/items/"+id(moved.ID), map[string]any{"title": moved.Title, "categoryId": category.ID, "version": stale.Current.Version}, nil, 404)
 	if got := get()[1].Items[0]; !got.Planned || got.CategoryID != 0 {
 		t.Fatal(got)
 	}

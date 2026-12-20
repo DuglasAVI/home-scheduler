@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
 	"github.com/lib/pq"
@@ -106,21 +108,12 @@ func (p *Postgres) ChangePurchase(ctx context.Context, family, home, user int64,
 	if err := claimOperation(ctx, tx, user); err != nil {
 		return err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT id FROM homes WHERE family_id=$1 AND id=$2 AND NOT archived FOR SHARE`, family, home).Scan(&home)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNotFound
+	dest := ShoppingDraft{HomeID: home, CategoryID: item.CategoryID, Planned: item.Planned}
+	if !legacyBuy && !ValidPurchaseTitle(item.Title) {
+		return calendar.ErrValidation
 	}
-	if err != nil {
+	if err = lockDestination(ctx, tx, family, &dest); err != nil {
 		return err
-	}
-	if item.CategoryID != 0 {
-		err = tx.QueryRowContext(ctx, "SELECT id FROM shopping_categories WHERE family_id=$1 AND id=$2 FOR SHARE", family, item.CategoryID).Scan(&item.CategoryID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
 	}
 	var result sql.Result
 	var buyer any
@@ -135,7 +128,7 @@ func (p *Postgres) ChangePurchase(ctx context.Context, family, home, user int64,
 		result, err = tx.ExecContext(ctx, `UPDATE shopping_items SET title=$4,planned=$5,category_id=NULLIF($6::bigint,0),version=version+1,
  bought_at=$7,bought_by=$8 WHERE home_id=$1 AND id=$2 AND version=$3`, home, item.ID, item.Version, item.Title, item.Planned, item.CategoryID, item.BoughtAt, buyer)
 	default:
-		result, err = tx.ExecContext(ctx, "INSERT INTO shopping_items(home_id,created_by,title,planned,category_id,bought_at,bought_by) VALUES($1,$2,$3,$4,NULLIF($5::bigint,0),$6,$7)", home, user, item.Title, item.Planned, item.CategoryID, item.BoughtAt, buyer)
+		result, err = insertItem(ctx, tx, dest, user, item.Title, item.BoughtAt)
 	}
 	if err != nil {
 		return err
@@ -182,26 +175,51 @@ type ShoppingDraft struct {
 	Planned      bool
 }
 
-func insertShopping(ctx context.Context, tx *sql.Tx, family, user int64, d ShoppingDraft) error {
-	var id int64
-	err := tx.QueryRowContext(ctx, "SELECT id FROM homes WHERE family_id=$1 AND id=$2 AND name=$3 AND NOT archived FOR SHARE", family, d.HomeID, d.HomeName).Scan(&id)
+func ValidPurchaseTitle(title string) bool {
+	return strings.TrimSpace(title) != "" && utf8.RuneCountInString(title) <= 160 && !strings.ContainsFunc(title, unicode.IsControl)
+}
+
+// Shared by HTTP, Telegram and the Mini App. A renamed destination makes a
+// previously displayed preview stale, even when its ID still exists.
+func lockDestination(ctx context.Context, tx *sql.Tx, family int64, d *ShoppingDraft) error {
+	if d.HomeID <= 0 || d.CategoryID < 0 || (d.CategoryID > 0 && d.Planned) {
+		return calendar.ErrValidation
+	}
+	var home, category string
+	err := tx.QueryRowContext(ctx, "SELECT name FROM homes WHERE family_id=$1 AND id=$2 AND NOT archived FOR SHARE", family, d.HomeID).Scan(&home)
+	if err == nil && d.CategoryID != 0 {
+		err = tx.QueryRowContext(ctx, "SELECT name FROM shopping_categories WHERE family_id=$1 AND id=$2 FOR SHARE", family, d.CategoryID).Scan(&category)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if d.CategoryID != 0 {
-		err = tx.QueryRowContext(ctx, "SELECT id FROM shopping_categories WHERE family_id=$1 AND id=$2 AND name=$3 FOR SHARE", family, d.CategoryID, d.CategoryName).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
+	if (d.HomeName != "" && d.HomeName != home) || (d.CategoryName != "" && d.CategoryName != category) {
+		return ErrNotFound
+	}
+	d.HomeName, d.CategoryName = home, category
+	return nil
+}
+
+func insertItem(ctx context.Context, tx *sql.Tx, d ShoppingDraft, user int64, title string, bought *time.Time) (sql.Result, error) {
+	if !ValidPurchaseTitle(title) {
+		return nil, calendar.ErrValidation
+	}
+	return tx.ExecContext(ctx, `INSERT INTO shopping_items(home_id,created_by,title,planned,category_id,bought_at,bought_by)
+ VALUES($1,$2,$3,$4,NULLIF($5::bigint,0),$6,CASE WHEN $6::timestamptz IS NOT NULL THEN $2::bigint END)`, d.HomeID, user, strings.TrimSpace(title), d.Planned, d.CategoryID, bought)
+}
+
+func insertShopping(ctx context.Context, tx *sql.Tx, family, user int64, d ShoppingDraft) error {
+	if len(d.Titles) < 1 || len(d.Titles) > 20 {
+		return calendar.ErrValidation
+	}
+	if err := lockDestination(ctx, tx, family, &d); err != nil {
+		return err
 	}
 	for _, title := range d.Titles {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO shopping_items(home_id,created_by,title,planned,category_id) VALUES($1,$2,$3,$4,NULLIF($5::bigint,0))", d.HomeID, user, title, d.Planned, d.CategoryID); err != nil {
+		if _, err := insertItem(ctx, tx, d, user, title, nil); err != nil {
 			return err
 		}
 	}
@@ -282,4 +300,17 @@ func (p *Postgres) DeleteShoppingCategory(ctx context.Context, family, id int64)
 		return err
 	}
 	return tx.Commit()
+}
+
+// Return the authoritative version only for an active home and a current
+// family member. Never expose an item from another home on conflict.
+func (p *Postgres) CurrentPurchase(ctx context.Context, user, family, home, item int64) (Purchase, error) {
+	var i Purchase
+	err := p.db.QueryRowContext(ctx, `SELECT i.id,i.title,i.planned,coalesce(i.category_id,0),i.version,u.username,i.bought_at,coalesce(b.username,'')
+ FROM shopping_items i JOIN homes h ON h.id=i.home_id
+ JOIN family_members m ON m.family_id=h.family_id AND NOT m.removed
+ JOIN users u ON u.id=i.created_by LEFT JOIN users b ON b.id=i.bought_by
+ WHERE m.user_id=$1 AND h.family_id=$2 AND h.id=$3 AND NOT h.archived AND i.id=$4`, user, family, home, item).
+		Scan(&i.ID, &i.Title, &i.Planned, &i.CategoryID, &i.Version, &i.Author, &i.BoughtAt, &i.Buyer)
+	return i, err
 }

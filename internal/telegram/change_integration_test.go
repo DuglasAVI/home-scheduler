@@ -79,7 +79,6 @@ func TestTextChangesAndPurchases(t *testing.T) {
 	w := NewWorker(db, NewClient("fake", srv.URL), "https://example.test")
 	w.botID = 888
 	w.EnableDictation(db, ai.Client{})
-	w.assistant.slots = make(chan struct{}, 1)
 	w.SetNow(func() time.Time { return time.Date(2026, 12, 15, 22, 10, 0, 0, time.UTC) })
 	m := Message{From: User{ID: tg}, Chat: Chat{ID: tg, Type: "private"}}
 	receive := func() response {
@@ -99,14 +98,6 @@ func TestTextChangesAndPurchases(t *testing.T) {
 		msg.Text = text
 		w.handleUpdate(ctx, Update{Message: &msg})
 		res := receive()
-		// The fake Telegram server publishes the preview before the worker
-		// has bound its editor. Wait for this job before confirming its draft.
-		select {
-		case w.assistant.slots <- struct{}{}:
-			<-w.assistant.slots
-		case <-time.After(4 * time.Second):
-			t.Fatal("preview job did not finish")
-		}
 		for _, s := range expect {
 			if !strings.Contains(res.Text, s) {
 				t.Fatalf("expected %q in %s", s, res.Text)

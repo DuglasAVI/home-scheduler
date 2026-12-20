@@ -8,14 +8,19 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
 )
 
 // The URL contains an independent random handle, never the callback token.
 func (p *Postgres) BindEditor(ctx context.Context, token, handle string, bot, message int64) error {
-	_, err := p.db.ExecContext(ctx, "UPDATE ai_drafts SET editor_id=$2,bot_id=$3,preview_id=$4 WHERE token=$1 AND editor_id IS NULL", token, handle, bot, message)
+	result, err := p.db.ExecContext(ctx, `UPDATE ai_drafts SET editor_id=$2,bot_id=$3,preview_id=$4
+ WHERE token=$1 AND (editor_id IS NULL OR (editor_id=$2 AND bot_id=$3))`, token, handle, bot, message)
+	if err == nil {
+		if n, _ := result.RowsAffected(); n != 1 {
+			return ErrNotFound
+		}
+	}
 	return err
 }
 
@@ -121,16 +126,13 @@ func editedCart(ctx context.Context, tx *sql.Tx, family int64, c *Cart) (Shoppin
 	}
 	for _, title := range c.Titles {
 		title = strings.TrimSpace(title)
-		if title == "" || utf8.RuneCountInString(title) > 160 || strings.ContainsFunc(title, unicode.IsControl) {
+		if !ValidPurchaseTitle(title) {
 			return d, calendar.ErrValidation
 		}
 		d.Titles = append(d.Titles, title)
 	}
-	err := tx.QueryRowContext(ctx, "SELECT name FROM homes WHERE family_id=$1 AND id=$2 AND NOT archived FOR SHARE", family, c.HomeID).Scan(&d.HomeName)
-	if err == nil && c.CategoryID != 0 {
-		err = tx.QueryRowContext(ctx, "SELECT name FROM shopping_categories WHERE family_id=$1 AND id=$2 FOR SHARE", family, c.CategoryID).Scan(&d.CategoryName)
-	}
-	if errors.Is(err, sql.ErrNoRows) {
+	err := lockDestination(ctx, tx, family, &d)
+	if errors.Is(err, ErrNotFound) {
 		return d, calendar.ErrValidation
 	}
 	return d, err

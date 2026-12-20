@@ -5,6 +5,7 @@
 * В менеджере паролей сохраните **всю секцию** `[encrypted]` из `/etc/scheduler-backup/crypt.conf` вместе с полями `password` и `password2`. Это эквивалент ключа расшифровки. Формат rclone obscure не защищает секреты от чтения. Храните отдельно от Яндекс Диска и исходного кода.
 * На исходном компьютере есть копия под защитой Windows DPAPI. Из каталога проекта выполните `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\deploy\Export-RecoveryKey.ps1` в закрытом терминале под тем же пользователем. Сохраните выведенную секцию в менеджере паролей. Копии файла DPAPI на другом компьютере недостаточно.
 * Отдельно сохраните доступ к Яндексу, GitHub, SSH и токен Telegram. В дампе есть данные PostgreSQL, включая хеши паролей, сеансы, привязки чатов и журнал отправки. В нём нет истории мониторинга, SSH-ключей, TLS, пароля самой БД или токена бота.
+* В защищённом месте сохраните рабочий override, параметры окружения, конфигурацию nginx и продления сертификата, включая `scheduler-renew.service` и `scheduler-renew.timer`. Запишите коммит и версию схемы. Образ можно собрать заново по коммиту. Исходники на старой VPS могут отличаться от работающего релиза.
 
 ## Ежедневная работа
 
@@ -27,7 +28,7 @@ rclone --config=/etc/scheduler-backup/rclone.conf lsf encrypted:
 
 ## Восстановление после потери VPS
 
-1. На новом сервере установите Docker с Compose, Python 3.10+, openssl, util-linux, systemd, tzdata и rclone с Yandex и crypt (проверено на 1.76.1). Получите версию репозитория со скриптами в `/opt/home-scheduler`. Остановите прежний экземпляр перед переключением, чтобы не было двух источников изменений и двух ботов. Существующую рабочую базу не удаляйте.
+1. На новом сервере установите Docker с Compose, nginx, curl, Python 3.10+, openssl, util-linux, systemd, tzdata и rclone с Yandex и crypt (проверено на 1.76.1). Перенесите Compose и скрипты в `/opt/home-scheduler`. [Подготовьте образ](DEPLOYMENT.md#подготовка-образа) из коммита, совместимого со схемой архива. Проверьте и загрузите образ без запуска сервисов. Остановите прежний экземпляр перед переключением, чтобы не было двух источников изменений и двух ботов. Существующую рабочую базу не удаляйте.
 2. Войдите под root. На чистом хосте создайте отдельный пароль БД, сеть и установите скрипты. Подставьте адрес новой установки в `.env`. Не используйте `--new-key` для восстановления.
 
 ```bash
@@ -57,18 +58,26 @@ ssh -t -i "$HOME\.ssh\sheduler" root@HOST /usr/local/sbin/scheduler-yandex
 ```bash
 cd /opt/home-scheduler
 rclone --config=/etc/scheduler-backup/rclone.conf lsf encrypted:
-docker compose up -d --wait db
+docker compose -f docker-compose.yml up -d --wait db
 ./deploy/restore.sh 2026-12-12
 ```
 
 Скрипт загружает, расшифровывает и сначала проверяет копию без сети в отдельном контейнере. Затем он проверяет целевую БД и отсутствие запущенных сервисов календаря. Для непустой схемы public операция запрещена. Загрузка выполняется одной транзакцией без --clean. При ошибке не удаляйте старый том. Для теста без записи в целевую базу используйте только verify-backup.sh.
 
-5. Проверьте числа пользователей, семей и записей в выводе. Настройте nginx и TLS для нового адреса, APP_PUBLIC_URL и локальную публикацию приложения на 127.0.0.1:8080. При компрометации старого сервера отзовите прежние сеансы и обновите секреты. Верните токен бота в `secrets/telegram_bot_token` с владельцем 10001 и правами 400. Запустите приложение, локальные копии и затем worker. Убедитесь, что версия приложения совместима со схемой. До включения таймеров проверьте, что нет второго сервера, пишущего в ту же папку.
+5. Проверьте числа пользователей, семей и записей в выводе. При компрометации старого сервера отзовите прежние сеансы и обновите секреты. Восстановите [серверный override и секреты](DEPLOYMENT.md#подготовка-сервера), укажите новый `APP_PUBLIC_URL` и одинаковый тег загруженного образа для app и worker. Проверьте привязку `127.0.0.1:8080`, [nginx и TLS](DEPLOYMENT.md#nginx-и-https), мониторинг и ключ диктовки. Бот должен быть остановлен на прежней машине.
 
 ```bash
-docker compose up -d --build app backup
+cd /opt/home-scheduler
+docker compose --profile '*' config --quiet
+docker compose --profile '*' up -d --no-deps --no-build --pull never --wait app
+docker compose exec -T db psql -X -U scheduler -d home_scheduler -c 'SELECT version,dirty FROM schema_migrations'
 curl -fsS http://127.0.0.1:8080/healthz
-docker compose --profile telegram up -d --build worker
+```
+
+6. После проверки версии и `dirty=false` запустите backup и worker. До включения таймеров проверьте, что нет второго сервера, пишущего в ту же папку. Выполните [проверку релиза](DEPLOYMENT.md#проверка-релиза).
+
+```bash
+docker compose --profile '*' up -d --no-deps --no-build --pull never backup worker
 systemctl enable --now scheduler-backup.timer scheduler-verify.timer
 ```
 

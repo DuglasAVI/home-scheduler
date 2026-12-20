@@ -1,4 +1,5 @@
-# Add this block to the existing Caddyfile. Do not replace the life-energy block.
+# Historical shared-host example only. Production uses nginx on the host.
+# See DEPLOYMENT.md for the current setup.
 # Mount the certificate and key into the existing Caddy container at these paths.
 # SCHEDULER_IP is the public VPS IP without a scheme.
 

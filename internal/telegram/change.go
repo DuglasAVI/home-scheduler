@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/DuglasAVI/home-scheduler/internal/ai"
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
 	"github.com/DuglasAVI/home-scheduler/internal/store"
 )
@@ -16,8 +19,6 @@ const changeHelp = "Уточните название и изменение. Н�
 const changeDay = `(сегодня|завтра|послезавтра|понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье|\d{2}\.\d{2}\.\d{4}|\d{4}-\d{2}-\d{2})`
 
 var (
-	changeCommand = regexp.MustCompile(`(?i)^(?:пожалуйста[, ]+)?(?:измени(?:те|ть)?|поменяй(?:те)?|поменять|перенеси(?:те)?|перенести|отредактируй(?:те)?|исправь(?:те)?|обнови(?:те)?)(?:[\s,:]+|$)` +
-		`(?:(?:запись|заметку|стикер|событие|карточку|напоминание|время\s+(?:записи|заметки|события))[\s,:]+)?`)
 	changeField  = regexp.MustCompile(`(?i)[\s,;]+(новое название|новое описание|новый текст|новая заметка|описание)[\s:—-]+(.+)$`)
 	changeClock  = regexp.MustCompile(`(?i)[\s,;]+(?:новое время[\s:—-]+(?:в\s+)?|(?:в|на)\s+)(\d{1,2}:\d{2})$`)
 	changeTarget = regexp.MustCompile(`(?i)[\s,;]+(?:на|новая дата:?)\s+` + changeDay + `$`)
@@ -208,10 +209,27 @@ func changeStamp(date, end, clock string) string {
 	return label + " · " + clock
 }
 
-func (w *Worker) changePreview(ctx context.Context, m *Message, l store.DictationLink, text string, now time.Time, own []calendar.MemberCalendar) string {
-	c, ok := parseChange(text, now)
-	if !ok {
-		return changeHelp
+func explicitNumber(text, query string) bool {
+	tokens := strings.FieldsFunc(text, func(r rune) bool { return r != '#' && !unicode.IsDigit(r) })
+	return slices.Contains(tokens, query)
+}
+
+func (w *Worker) resolveEdit(ctx context.Context, r request, edit ai.Edit) plan {
+	l, now, own := r.link, r.now, r.calendars
+	c := changeRequest{query: strings.TrimSpace(edit.Query), from: edit.From, to: edit.To, clock: edit.Clock, title: edit.Title, notes: edit.Notes}
+	if len(changeWords.FindAllString(c.query, -1)) == 0 || (c.to == "" && c.clock == "" && c.title == "" && c.notes == "") {
+		return clarify(changeHelp)
+	}
+	if (c.from != "" && parseDay(c.from, now) != c.from) || (c.to != "" && parseDay(c.to, now) != c.to) {
+		return clarify(changeHelp)
+	}
+	if strings.HasPrefix(c.query, "#") && !explicitNumber(r.text, c.query) {
+		return clarify(changeHelp)
+	}
+	if c.clock != "" {
+		if _, err := time.Parse("15:04", c.clock); err != nil {
+			return clarify(changeHelp)
+		}
 	}
 	names := map[int64]string{0: "Семейный"}
 	for _, cal := range own {
@@ -219,11 +237,11 @@ func (w *Worker) changePreview(ctx context.Context, m *Message, l store.Dictatio
 	}
 	entries, err := w.assistant.db.FindEntries(ctx, l.FamilyID, false, "")
 	if err != nil {
-		return unavailable
+		return answer(unavailable)
 	}
 	matches := c.candidates(entries, names, now.Format(time.DateOnly))
 	if len(matches) == 0 {
-		return "Не нашёл подходящую запись в семейном или вашем личном календаре. Проверьте название и исходную дату. Ничего не изменено."
+		return clarify("Не нашёл подходящую запись в семейном или вашем личном календаре. Проверьте название и исходную дату. Ничего не изменено.")
 	}
 	if len(matches) > 1 {
 		var b strings.Builder
@@ -232,18 +250,18 @@ func (w *Worker) changePreview(ctx context.Context, m *Message, l store.Dictatio
 		for _, e := range matches[:min(len(matches), 6)] {
 			fmt.Fprintf(&b, "\n#%d · %s · %s · %s", e.ID, e.Title, changeStamp(e.EntryDate, e.EndDate, e.StartTime), names[e.CalendarID])
 		}
-		return b.String()
+		return clarify(b.String())
 	}
 	e := matches[0]
 	if e.Repeats() && e.SeriesStart == "" {
-		return "Это серия. Укажите дату нужного повтора, например «Измени запись Музыка на завтра, новое время 15:00»."
+		return clarify("Это серия. Укажите дату нужного повтора, например «Измени запись Музыка на завтра, новое время 15:00».")
 	}
 	in, err := c.apply(e)
 	if err != nil {
-		return changeHelp
+		return clarify(changeHelp)
 	}
 	if in.EntryDate == e.EntryDate && in.StartTime == e.StartTime && in.Title == e.Title && in.Notes == e.Notes {
-		return "В записи уже указаны эти данные. Ничего не изменено."
+		return answer("В записи уже указаны эти данные. Ничего не изменено.")
 	}
 	body := fmt.Sprintf("✏️ %s · %s (%s)\n\nБыло · %s\n%s\n\nСтанет · %s\n%s", l.Family, names[e.CalendarID], l.Zone, e.Title, changeStamp(e.EntryDate, e.EndDate, e.StartTime), in.Title, changeStamp(in.EntryDate, in.EndDate, in.StartTime))
 	if c.notes != "" {
@@ -253,9 +271,5 @@ func (w *Worker) changePreview(ctx context.Context, m *Message, l store.Dictatio
 		body += "\nИзменится только этот повтор."
 	}
 	body += "\n\nПодтвердите изменение в течение 15 минут."
-	token, err := w.assistant.db.SaveChangeDraft(ctx, l.ID, e.ID, in)
-	if err != nil {
-		return unavailable
-	}
-	return w.sendPreview(ctx, m, token, body, "✅ Изменить", false)
+	return plan{draft: store.Draft{Entry: in, ChangeID: e.ID}, reply: store.Reply{Text: body, Button: "✅ Изменить"}}
 }

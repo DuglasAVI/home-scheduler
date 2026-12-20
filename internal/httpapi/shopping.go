@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/DuglasAVI/home-scheduler/internal/auth"
+	"github.com/DuglasAVI/home-scheduler/internal/calendar"
 	"github.com/DuglasAVI/home-scheduler/internal/store"
 )
 
@@ -120,7 +121,7 @@ func (s *Server) purchase(w http.ResponseWriter, r *http.Request, u auth.User) {
 			writeError(w, 400, "Проверьте время покупки и часы устройства")
 			return
 		}
-		if !validLabel(input.Title, 160) {
+		if !store.ValidPurchaseTitle(input.Title) {
 			writeError(w, 400, "Введите название покупки до 160 символов")
 			return
 		}
@@ -131,6 +132,15 @@ func (s *Server) purchase(w http.ResponseWriter, r *http.Request, u auth.User) {
 		return
 	}
 	err := s.store.ChangePurchase(r.Context(), family, home, u.ID, store.Purchase{ID: item, CategoryID: input.CategoryID, Title: input.Title, Planned: input.Planned, Version: input.Version, BoughtAt: input.BoughtAt}, remove)
+	// A concurrent move can also remove the original category. The store
+	// checks destination before version, so inspect an accessible item
+	// before treating the operation as a missing destination.
+	if item > 0 && (errors.Is(err, calendar.ErrConflict) || errors.Is(err, store.ErrNotFound)) {
+		if current, e := s.store.CurrentPurchase(r.Context(), u.ID, family, home, item); e == nil && current.Version != input.Version {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "Покупку уже изменили", "current": current})
+			return
+		}
+	}
 	if err != nil {
 		s.serviceError(w, err)
 		return

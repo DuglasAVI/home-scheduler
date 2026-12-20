@@ -1,0 +1,123 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"fmt"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/DuglasAVI/home-scheduler/internal/auth"
+	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+	"github.com/DuglasAVI/home-scheduler/internal/httpapi"
+	"github.com/DuglasAVI/home-scheduler/internal/testdb"
+	"github.com/DuglasAVI/home-scheduler/web"
+	playwright "github.com/mxschmitt/playwright-go"
+)
+
+func TestShoppingTwoDevices(t *testing.T) {
+	db, _ := testdb.New(t)
+	ctx := context.Background()
+	accounts := auth.NewService(db)
+	cal := calendar.NewService(db)
+	static, err := web.Dist()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(httpapi.New(accounts, cal, db, static, false))
+	defer server.Close()
+	pw, err := playwright.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pw.Stop()
+	browser, err := pw.Chromium.Launch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer browser.Close()
+	var family int64
+	device := func(name string, width int) playwright.Page {
+		t.Helper()
+		code := fmt.Sprintf("%032x", width)
+		if _, err := db.DB().Exec("INSERT INTO service_invites(token_hash) VALUES ($1)", auth.TokenHash(code)); err != nil {
+			t.Fatal(err)
+		}
+		user, token, err := accounts.Register(ctx, name, "password123", code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if family == 0 {
+			f, err := cal.CreateFamily(ctx, user.ID, "Покупки вместе", "Europe/Moscow")
+			if err != nil {
+				t.Fatal(err)
+			}
+			family = f.ID
+		} else if _, err = db.DB().Exec("INSERT INTO family_members(family_id,user_id) VALUES ($1,$2)", family, user.ID); err != nil {
+			t.Fatal(err)
+		}
+		profile, err := browser.NewContext(playwright.BrowserNewContextOptions{Viewport: &playwright.Size{Width: width, Height: 840}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = profile.AddCookies([]playwright.OptionalCookie{{Name: "hs_session", Value: token, URL: playwright.String(server.URL)}}); err != nil {
+			t.Fatal(err)
+		}
+		p, err := profile.NewPage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.OnPageError(func(err error) { t.Error(err) })
+		if _, err = p.Goto(server.URL); err != nil {
+			t.Fatal(err)
+		}
+		click(t, p, "Покупки", true)
+		visible(t, p.Locator(".home-list"))
+		return p
+	}
+	a := device("Лена", 1280)
+	b := device("Саша", 375)
+	fast := func(p playwright.Page, selector string) {
+		t.Helper()
+		if err := p.Locator(selector).WaitFor(playwright.LocatorWaitForOptions{Timeout: playwright.Float(3000)}); err != nil {
+			t.Fatal("missed live update", err)
+		}
+	}
+	// Keep the receiving tab open. Polling is 10s and cannot satisfy this deadline.
+	start := time.Now()
+	fillLabel(t, a, "Название покупки", "Кефир")
+	click(t, a, "Добавить покупку", true)
+	fast(b, ".shop-row:has-text('Кефир')")
+	t.Log("second device updated after", time.Since(start))
+	click(t, b, "Изменить Кефир", true)
+	fillLabel(t, b, "Название покупки", "Кефир 1%")
+	click(t, a, "Изменить Кефир", true)
+	fillLabel(t, a, "Название покупки", "Кефир 3%")
+	click(t, a, "Сохранить покупку", true)
+	fast(b, ".shop-row:has-text('Кефир 3%')")
+	click(t, b, "Сохранить покупку", true)
+	visible(t, b.Locator(".purchase-conflict:has-text('Кефир 3%'):has-text('Кефир 1%')"))
+	screenshot(t, b, "shopping-conflict.png")
+	click(t, b, "Применить мою правку", true)
+	fast(a, ".shop-row:has-text('Кефир 1%')")
+	visible(t, b.Locator(".shop-row:has-text('Кефир 1%')"))
+	if err = b.Context().SetOffline(true); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, b.Locator(".sync-status:has-text('Офлайн')"))
+	click(t, b, "Куплено Кефир 1%", true)
+	visible(t, b.Locator(".purchased:has-text('Саша')"))
+	click(t, a, "Куплено Кефир 1%", true)
+	visible(t, a.Locator(".purchased:has-text('Лена')"))
+	if err = b.Context().SetOffline(false); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, b.Locator(".purchase-conflict:has-text('Уже куплено'):has-text('Лена')"))
+	screenshot(t, b, "shopping-already-bought.png")
+	click(t, b, "Понятно", true)
+	visible(t, b.Locator(".purchased:has-text('Лена')"))
+	click(t, a, "Вернуть Кефир 1%", true)
+	fast(b, ".shop-row:not(.purchased):has-text('Кефир 1%')")
+}

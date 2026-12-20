@@ -52,6 +52,7 @@ func (s *Server) routes() {
 	const homes = "/api/families/{familyID}/homes"
 	s.mux.Handle("PUT "+homes+"/{homeID}/main", s.require(s.mainHome))
 	const purchases = homes + "/{homeID}/items"
+	s.mux.Handle("GET "+homes+"/events", s.require(s.shoppingEvents))
 	s.mux.Handle("GET "+homes, s.require(s.shopping))
 	s.mux.Handle("POST "+homes, s.require(s.saveHome))
 	s.mux.Handle("PUT "+homes+"/{homeID}", s.require(s.saveHome))

@@ -1,5 +1,5 @@
-# Fragment showing how the existing life-energy Caddy joins the shared edge network.
-# Merge it manually; do not replace the project's other services or networks.
+# Historical shared-host example only. Production uses nginx on the host.
+# Do not include this fragment in the production Compose project.
 services:
   caddy:
     networks:
