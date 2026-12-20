@@ -71,9 +71,27 @@ func TestShopping(t *testing.T) {
 		t.Fatal(got)
 	}
 	b.call("DELETE", url+"/2", nil, nil, 204)
-	var count int
-	if err := db.DB().QueryRow("SELECT count(*) FROM shopping_items WHERE id=$1", i.ID).Scan(&count); err != nil || count != 0 {
-		t.Fatal(err, count)
+	if len(get()[1].Items) != 0 {
+		t.Fatal("legacy client still sees a completed item")
+	}
+	history := func() []store.Purchase {
+		var result struct{ Homes []store.Home }
+		a.call("GET", path+"?categories=1&bought=recent", nil, &result, 200)
+		return result.Homes[1].Bought
+	}
+	if done := history(); len(done) != 1 || done[0].Buyer != "ShopBob" || done[0].Author != "ShopAlice" || done[0].BoughtAt == nil || done[0].Version != 3 {
+		t.Fatal("legacy purchase", done)
+	}
+	a.call("PUT", url, map[string]any{"title": "Столик", "version": 2}, nil, 409)
+	a.call("PUT", url, map[string]any{"title": "Столик", "version": 3}, nil, 204)
+	if len(history()) != 0 || len(get()[1].Items) != 1 {
+		t.Fatal("undo")
+	}
+	const bought = "2026-03-01T10:15:00Z"
+	a.call("PUT", url, map[string]any{"title": "Столик", "version": 4, "boughtAt": bought, "buyer": "ShopBob"}, nil, 400)
+	a.call("PUT", url, map[string]any{"title": "Столик", "version": 4, "boughtAt": bought}, nil, 204)
+	if done := history(); len(done) != 1 || done[0].Buyer != "ShopAlice" || done[0].BoughtAt.UTC().Format("2006-01-02T15:04:05Z") != bought {
+		t.Fatal("offline timestamp", done)
 	}
 
 	categories := root + "/shopping-categories"
@@ -108,5 +126,29 @@ func TestShopping(t *testing.T) {
 	a.call("DELETE", target, nil, nil, 204)
 	if got := get()[1].Items[0]; !got.Planned || got.CategoryID != 0 {
 		t.Fatal(got)
+	}
+	a.call("POST", categories, map[string]string{"name": "Зима"}, &category, 200)
+	b.call("POST", house+"/items", map[string]any{"title": "Снегокат", "categoryId": category.ID, "boughtAt": bought}, nil, 204)
+	a.call("DELETE", categories+"/"+id(category.ID), nil, nil, 204)
+	if done := history(); len(done) != 2 || done[1].Title != "Снегокат" || done[1].Buyer != "ShopBob" || done[1].CategoryID != 0 {
+		t.Fatal("history of deleted category", done)
+	}
+	// Recent history is capped per list. A busy planned list cannot hide
+	// immediate purchases, even when timestamps tie.
+	if _, err := db.DB().Exec(`INSERT INTO shopping_items(home_id,title,planned,created_by,bought_by,bought_at)
+ SELECT home_id,'Тест '||n,true,created_by,created_by,now()
+ FROM shopping_items CROSS JOIN generate_series(1,55) n WHERE home_id=$1 AND title='Снегокат'`, h[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if done := history(); len(done) != 53 || done[1].Title != "Снегокат" {
+		t.Fatal("recent per list", len(done))
+	}
+	var all struct {
+		Homes       []store.Home
+		FullHistory bool
+	}
+	a.call("GET", path+"?categories=1&bought=all", nil, &all, 200)
+	if !all.FullHistory || len(all.Homes[1].Bought) != 57 || len(all.Homes[1].Items) != 1 {
+		t.Fatal("full history", all.FullHistory, len(all.Homes[1].Bought))
 	}
 }

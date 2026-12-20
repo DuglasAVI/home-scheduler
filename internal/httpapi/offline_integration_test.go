@@ -92,6 +92,14 @@ func TestOfflineReplay(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		send("DELETE", path+"/"+id(item)+"/1", "", 5, user.ID, 204)
 	}
+	for i := 0; i < 2; i++ {
+		send("PUT", path+"/"+id(item), `{"title":"Milk","version":2}`, 8, user.ID, 204)
+		send("PUT", path+"/"+id(item), `{"title":"Milk","version":3,"boughtAt":"2026-03-01T11:00:00Z"}`, 9, user.ID, 204)
+	}
+	var version int
+	if err := db.DB().QueryRow("SELECT version FROM shopping_items WHERE id=$1 AND bought_by=$2 AND bought_at IS NOT NULL", item, user.ID).Scan(&version); err != nil || version != 4 {
+		t.Fatal("duplicate completion", version, err)
+	}
 }
 
 func TestSessionDatabaseFailureDoesNotSignOut(t *testing.T) {

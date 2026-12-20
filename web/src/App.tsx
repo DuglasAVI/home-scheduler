@@ -153,7 +153,7 @@ function Board() {
         onFamily={(id) => { setFamilyId(id); setAnchor(null); }} onAnchor={setAnchor} shopping={shopping} onShopping={() => setShopping(true)}
         onView={next => { setShopping(false); setView(next); }} onAdd={() => openNew()}
         onSettings={() => offline ? setToast('Настройки доступны при подключении к сети') : setSettingsOpen(true)} onLogout={logout} />
-      {shopping ? <Shopping key={family.id} familyId={family.id} userId={user.id} /> : <main className={`calendar-board view-${view}`}>
+      {shopping ? <Shopping key={family.id} familyId={family.id} userId={user.id} timezone={family.timezone} /> : <main className={`calendar-board view-${view}`}>
         <div className="board-tools">
           <CalendarFilters key={family.id} {...filters} />
           {!offline && <div className="board-buttons">

@@ -275,6 +275,12 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	screenshot(t, page, "shopping.png")
 	click(t, page, "Куплено Хлеб", true)
 	visible(t, first.Locator(".shop-empty"))
+	visible(t, first.Locator(".purchased s:has-text('Хлеб')"))
+	visible(t, first.Locator(".purchased small:has-text('Семья Тест') time"))
+	click(t, page, "Отменить", true)
+	visible(t, first.Locator(".shop-row:not(.purchased):has-text('Хлеб')"))
+	click(t, page, "Куплено Хлеб", true)
+	visible(t, first.Locator(".purchased"))
 	click(t, page, "Ближайшие 1", true)
 	visible(t, second.Locator(".shop-row:has-text('Кофе')"))
 	click(t, page, "Куплено Кофе", true)
@@ -306,6 +312,33 @@ func TestFamilyCalendarJourney(t *testing.T) {
 	visible(t, first.Locator(".shop-row:has-text('Мандарины')"))
 	click(t, page, "Куплено Мандарины", true)
 	visible(t, first.Locator(".shop-empty"))
+	screenshot(t, page, "shopping-undo.png")
+	if _, err := page.Evaluate(`() => {
+		const data = new DataTransfer();
+		data.setData('text/plain','Морковь, картофель\nзелень?\n\nмолоко 1,5 л');
+		document.querySelector('.shop-add input').dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+	}`); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, page.Locator(".paste-form li:has-text('молоко 1,5 л')"))
+	screenshot(t, page, "shopping-paste.png")
+	click(t, page, "Добавить в список · 4", true)
+	visible(t, first.Locator(".shop-row:has-text('зелень?')"))
+	visible(t, first.Locator(".shop-row:has-text('молоко 1,5 л')"))
+	if _, err := page.WaitForFunction(`()=>!document.querySelector('.sync-status')`, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, width := range []int{320, 375, 1440} {
+		if err := page.SetViewportSize(width, 900); err != nil {
+			t.Fatal(err)
+		}
+		if overflow, err := page.Evaluate("document.documentElement.scrollWidth > window.innerWidth"); err != nil || overflow == true {
+			t.Fatal("purchase overflow", width, err)
+		}
+		screenshot(t, page, fmt.Sprintf("purchased-%d.png", width))
+	}
+	click(t, page, "Вернуть Мандарины", true)
+	visible(t, first.Locator(".shop-row:not(.purchased):has-text('Мандарины')"))
 	click(t, page, "Неделя", true)
 	if err := page.SetViewportSize(1440, 1000); err != nil {
 		t.Fatal(err)

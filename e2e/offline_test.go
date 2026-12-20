@@ -107,6 +107,99 @@ func TestOfflineCalendarAndShopping(t *testing.T) {
 	wait(`()=>!document.querySelector('.sync-status')`)
 	check(1)
 
+	offline(true)
+	visible(t, page.Locator(".sync-status:has-text('Офлайн')"))
+	click(t, page, "Вставить список", true)
+	fillLabel(t, page, "Список покупок", "Огурцы, горошек\nМолоко 1,5 л")
+	click(t, page, "Добавить в список · 3", true)
+	click(t, page, "Куплено Огурцы", true)
+	visible(t, page.Locator(".purchased s:has-text('Огурцы')"))
+	click(t, page, "Отменить", true)
+	click(t, page, "Куплено Огурцы", true)
+	click(t, page, "Куплено Кефир офлайн", true)
+	visible(t, page.Locator(".purchased s:has-text('Кефир офлайн')"))
+	// Legacy tabs enumerate this prefix and blindly edit any input as active.
+	if exposed, err := page.Evaluate(`() => Object.keys(localStorage).some(k =>
+		k.startsWith('scheduler:outbox:') && JSON.parse(localStorage[k]).kind === 'homes')`); err != nil || exposed != false {
+		t.Fatal("shopping queue exposed to legacy client", exposed, err)
+	}
+	reload()
+	click(t, page, "Покупки", true)
+	visible(t, page.Locator(".purchased:has-text('Огурцы') small:has-text('OfflineBrowser')"))
+	click(t, page, "Вернуть Кефир офлайн", true)
+	visible(t, page.Locator(".shop-row:not(.purchased):has-text('Кефир офлайн')"))
+	offline(false)
+	wait(`()=>!document.querySelector('.sync-status')`)
+	var total, completed int
+	if err := db.DB().QueryRow("SELECT count(*),count(*) FILTER(WHERE title='Огурцы' AND bought_at IS NOT NULL AND bought_by=created_by) FROM shopping_items WHERE title IN ('Огурцы','горошек','Молоко 1,5 л')").Scan(&total, &completed); err != nil || total != 3 || completed != 1 {
+		t.Fatal("offline list", total, completed, err)
+	}
+	click(t, page, "Вернуть Огурцы", true)
+	visible(t, page.Locator(".shop-row:not(.purchased):has-text('Огурцы')"))
+
+	// Delay the first POST while the pasted rows still have temporary IDs.
+	if _, err := page.Evaluate(`() => {
+		window.originalFetch = window.fetch
+		window.homeReads = 0
+		window.fetch = async (url, opts) => {
+			if (String(url).endsWith('/items') && !window.resumePost)
+				await new Promise(resolve => window.resumePost = resolve)
+			if (String(url).includes('/homes?') && window.resumePost) window.homeReads++
+			return window.originalFetch(url, opts)
+		}
+	}`); err != nil {
+		t.Fatal(err)
+	}
+	click(t, page, "Вставить список", true)
+	fillLabel(t, page, "Список покупок", "Груши, Яблоки, Сливы, Авокадо")
+	click(t, page, "Добавить в список · 4", true)
+	wait(`() => !!window.resumePost`)
+	for _, name := range []string{"Груши", "Авокадо"} {
+		if disabled, err := page.Locator("button[aria-label='Куплено " + name + "']").IsDisabled(); err != nil || !disabled {
+			t.Fatal("temporary row editable during sync", name, err)
+		}
+	}
+	if _, err := page.Evaluate("() => window.resumePost()"); err != nil {
+		t.Fatal(err)
+	}
+	wait(`()=>!document.querySelector('.sync-status')`)
+	if reads, err := page.Evaluate("() => { window.fetch = window.originalFetch; return [1,2].includes(window.homeReads) }"); err != nil || reads != true {
+		t.Fatal("expected one refresh per batch plus possible background poll", reads, err)
+	}
+	click(t, page, "Куплено Груши", true)
+	visible(t, page.Locator(".purchased s:has-text('Груши')"))
+
+	// A burst limit rejects the third write and the following refresh.
+	// Retrying must spend the next two writes on the remaining rows only.
+	if _, err := page.Evaluate(`() => {
+		window.writes = []
+		window.throttled = true
+		window.fetch = async (url, opts) => {
+			if (String(url).endsWith('/items')) {
+				window.writes.push(JSON.parse(opts.body).title)
+				if (window.throttled && window.writes.length >= 3) return new Response('', {status:429})
+			}
+			if (String(url).includes('/homes?') && window.throttled && window.writes.length >= 3)
+				return new Response('', {status:429})
+			return window.originalFetch(url, opts)
+		}
+	}`); err != nil {
+		t.Fatal(err)
+	}
+	click(t, page, "Вставить список", true)
+	fillLabel(t, page, "Список покупок", "Чай, Сахар, Соль, Перец")
+	click(t, page, "Добавить в список · 4", true)
+	visible(t, page.GetByText("Не удалось обновить список. Повторить"))
+	if _, err := page.Evaluate("() => window.throttled = false"); err != nil {
+		t.Fatal(err)
+	}
+	click(t, page, "Синхронизировать", true)
+	wait(`()=>!document.querySelector('.sync-status')`)
+	if writes, err := page.Evaluate("() => {window.fetch = window.originalFetch; return window.writes.join(',')}"); err != nil || writes != "Чай,Сахар,Соль,Соль,Перец" {
+		t.Fatal("confirmed rows resubmitted", writes, err)
+	}
+	visible(t, page.Locator("button[aria-label='Куплено Перец']"))
+
 	// Create a series without a server ID. A single deletion must survive
 	// reload, sync into the trash, and leave the other six days visible.
 	click(t, page, "Неделя", true)

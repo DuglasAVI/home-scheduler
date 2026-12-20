@@ -32,7 +32,7 @@ func (w *Worker) EnableDictation(db *store.Postgres, client ai.Client) {
 }
 
 const linkHelp = "Для диктовки откройте на сайте Настройки → Диктовка в Telegram → Подключить диктовку. Отправьте полученную команду мне в личном чате."
-const dictateHelp = "Пришлите голосовое до 30 секунд или текст с датой. Например, «Завтра в 17:00 забрать заказ, напомни за час». По умолчанию запишу в семейный календарь. Для личного скажите, например, «в календарь Работа».\n\nЧтобы изменить запись, напишите «Измени запись к логопеду на завтра, новое время 15:00».\n\nДля покупок укажите название своего дома, например «Купить в Город воду и бананы» или «Запланировать купить в Прио диван». Для отдельного списка добавьте «в категорию Новый год».\n\nДля распознавания речи и создания заметок используется Яндекс. Сохраню только после подтверждения. Отключить — /unlink."
+const dictateHelp = "Пришлите голосовое до 30 секунд или текст с датой. Например, «Завтра в 17:00 забрать заказ, напомни за час». По умолчанию запишу в семейный календарь. Для личного скажите, например, «в календарь Работа».\n\nЧтобы изменить запись, напишите «Измени запись к логопеду на завтра, новое время 15:00».\n\nПришлите две или больше покупок через запятую или с новой строки, например «морковь, картофель, фарш говяжий». Предложу добавить их в «Ближайшие» основного дома.\n\nМожно указать дом, например «Купить в Город воду и бананы» или «Запланировать купить в Прио диван». Для отдельного списка добавьте «в категорию Новый год».\n\nДля распознавания речи и создания заметок используется Яндекс. Сохраню только после подтверждения. Отключить — /unlink."
 const disabled = "Распознавание пока выключено. Администратору нужно настроить ключ Яндекса."
 const unclear = "Не удалось однозначно разобрать заметку. Пришлите её заново с датой и одним событием. Если нужно напоминание, укажите, за сколько минут."
 const voiceLimit = "Пришлите голосовое сообщение Telegram до 30 секунд и до 1 МБ."
@@ -101,7 +101,12 @@ func (w *Worker) personal(ctx context.Context, m *Message) bool {
 		send(unavailable)
 		return true
 	}
-	if !a.ai.Ready() && (m.Voice != nil || (!buyCommand.MatchString(text) && !changeCommand.MatchString(text))) {
+	localCommand := m.Voice == nil && (buyCommand.MatchString(text) || changeCommand.MatchString(text))
+	var titles []string
+	if m.Voice == nil && !localCommand {
+		titles = plainShoppingList(text)
+	}
+	if m.Voice != nil && !a.ai.Ready() {
 		send(disabled)
 		return true
 	}
@@ -119,7 +124,7 @@ func (w *Worker) personal(ctx context.Context, m *Message) bool {
 			defer func() { <-a.slots }()
 			job, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()
-			if msg := w.draft(job, m, l, text); msg != "" {
+			if msg := w.draft(job, m, l, text, titles); msg != "" {
 				send(msg)
 			}
 		}()
@@ -155,7 +160,7 @@ func (c *Client) voiceBytes(ctx context.Context, v *Voice) ([]byte, error) {
 	return b, nil
 }
 
-func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink, text string) string {
+func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink, text string, titles []string) string {
 	a := w.assistant
 	loc, err := time.LoadLocation(l.Zone)
 	if err != nil {
@@ -176,8 +181,22 @@ func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink, t
 	if m.Voice != nil {
 		seconds = max(1, m.Voice.Duration)
 	}
-	err = a.db.ReserveAI(ctx, m.From.ID, m.ID, seconds)
+	local := m.Voice == nil && (titles != nil || buyCommand.MatchString(text) || changeCommand.MatchString(text))
+	var in calendar.EntryInput
+	if !local && m.Voice == nil {
+		in, local = ai.LocalBooking(text, now, own)
+	}
+	if !local && !a.ai.Ready() {
+		return disabled
+	}
+	if local {
+		err = a.db.ReserveLocalCommand(ctx, m.From.ID, m.ID)
+	} else {
+		err = a.db.ReserveAI(ctx, m.From.ID, m.ID, seconds)
+	}
 	switch {
+	case errors.Is(err, store.ErrLimit) && local:
+		return "Слишком много текстовых команд. Повторите через минуту."
 	case errors.Is(err, store.ErrLimit):
 		return "Достигнут лимит диктовки. Попробуйте позже или создайте заметку на сайте."
 	case errors.Is(err, store.ErrDuplicate):
@@ -200,6 +219,9 @@ func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink, t
 		}
 	}
 	charge := func(cost int64) {
+		if local {
+			return
+		}
 		cost += int64((seconds+14)/15) * 162600
 		if a.db.ChargeAI(ctx, m.From.ID, m.ID, cost) != nil {
 			w.log.Warn("AI usage adjustment failed")
@@ -210,13 +232,16 @@ func (w *Worker) draft(ctx context.Context, m *Message, l store.DictationLink, t
 		charge(0)
 		return w.changePreview(ctx, m, l, text, now, own)
 	}
-	if buyCommand.MatchString(text) {
+	if titles != nil || buyCommand.MatchString(text) {
 		charge(0)
-		return w.shoppingPreview(ctx, m, l, text)
+		return w.shoppingPreview(ctx, m, l, text, titles)
 	}
-	in, cost, err := a.ai.Parse(ctx, text, now, own)
-	if cost > 0 || (cost == 0 && err == nil) {
-		charge(cost)
+	if !local {
+		var cost int64
+		in, cost, err = a.ai.Parse(ctx, text, now, own)
+		if cost > 0 || (cost == 0 && err == nil) {
+			charge(cost)
+		}
 	}
 	if errors.Is(err, ai.ErrFormat) {
 		w.log.Warn("AI returned invalid draft format")

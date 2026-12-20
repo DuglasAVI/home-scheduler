@@ -14,7 +14,33 @@
 }
 .home-list { padding-top: 20px; }
 .home-list + .home-list { margin-top: 20px; border-top: 1px solid var(--line); }
-.shop-house { margin: 0 0 12px; color: var(--brand); font-size: 20px; flex-wrap: wrap; }
+.shop-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0 12px; margin-bottom:8px; }
+.shop-house { margin:0; color: var(--brand); font-size: 20px; flex-wrap: wrap; min-width:0; }
+.shop-paste, .history-toggle, .restore-buy, .shop-undo button {
+  display:inline-flex; align-items:center; gap:6px; min-height:44px; padding:0 6px;
+  background:transparent; color:var(--brand); font-size:15px; font-weight:800; border:0;
+}
+.shop-paste:hover, .restore-buy:hover { background:var(--surface); }
+.shop-history { margin-top:14px; }
+.history-toggle { width:100%; padding:0 10px; background:var(--surface); }
+.history-toggle[aria-expanded=false] svg { transform:rotate(-90deg); }
+.history-toggle b { margin-left:auto; font-size:14px; }
+.purchased > svg { flex:none; margin-inline:11px; color:var(--brand); }
+.purchased > span s { color:var(--muted); font-weight:600; text-decoration-thickness:1.5px; }
+.purchased time { display:inline-block; }
+.restore-buy { flex:none; }
+.shop-undo {
+  position:sticky; z-index:2; bottom:calc(12px + env(safe-area-inset-bottom)); margin:10px auto 0;
+  display:flex; align-items:center; gap:12px; width:min(440px, 100%);
+  padding:4px 12px 4px 16px; background:var(--brand); color:var(--primitive-paper); border-radius:12px;
+  box-shadow:0 6px 22px #00302133;
+}
+.shop-undo span { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.shop-undo button { color:inherit; text-decoration:underline; text-underline-offset:4px; }
+.paste-form textarea { padding:12px; background:var(--surface); }
+.paste-form small { margin-top:-10px; }
+.paste-form ol { padding-left:28px; margin:0; max-height:24dvh; overflow-y:auto; }
+.paste-form li { padding:4px; border-bottom:1px solid var(--line); }
 .shop-house small { background: var(--surface); padding: 2px 8px; border-radius: 6px; }
 .shopping-board button:disabled, .house-settings button:disabled { cursor: default; }
 .shop-house svg { flex: none; }
@@ -54,4 +80,11 @@
   .shop-add .primary-button { padding: 10px 12px; }
   .shop-add .primary-button span { display: none; }
   .shop-row { margin-inline: -8px; }
+  .shop-head { gap:2px; }
+  .shop-house { font-size:18px; }
+  .shop-paste { font-size:14px; padding:0; }
+  .restore-buy { flex-direction:column; gap:2px; justify-content:center; font-size:12px; }
+  .purchased > span { padding-left:2px; font-size:16px; }
+  .purchased small { font-size:13px; }
+  .app-dialog:has(.paste-form) h2 { font-size:22px; }
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -16,7 +17,16 @@ func (s *Server) shopping(w http.ResponseWriter, r *http.Request, u auth.User) {
 	if !ok {
 		return
 	}
-	homes, err := s.store.Shopping(r.Context(), family)
+	history := 0
+	if r.URL.Query().Get("categories") == "1" {
+		switch r.URL.Query().Get("bought") {
+		case "recent":
+			history = 51
+		case "all":
+			history = -1
+		}
+	}
+	homes, err := s.store.ShoppingBoard(r.Context(), family, history)
 	if err != nil {
 		s.serviceError(w, err)
 		return
@@ -28,7 +38,7 @@ func (s *Server) shopping(w http.ResponseWriter, r *http.Request, u auth.User) {
 			s.serviceError(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"homes": homes, "categories": categories})
+		writeJSON(w, 200, map[string]any{"homes": homes, "categories": categories, "fullHistory": history < 0})
 		return
 	}
 	// Older clients treat all unplanned purchases as immediate.
@@ -92,6 +102,7 @@ func (s *Server) purchase(w http.ResponseWriter, r *http.Request, u auth.User) {
 		Planned    bool
 		CategoryID int64
 		Version    int64
+		BoughtAt   *time.Time
 	}
 	remove := r.Method == "DELETE"
 	if remove {
@@ -105,6 +116,10 @@ func (s *Server) purchase(w http.ResponseWriter, r *http.Request, u auth.User) {
 			return
 		}
 		input.Title = strings.TrimSpace(input.Title)
+		if input.BoughtAt != nil && (input.BoughtAt.IsZero() || input.BoughtAt.After(time.Now().Add(5*time.Minute))) {
+			writeError(w, 400, "Проверьте время покупки и часы устройства")
+			return
+		}
 		if !validLabel(input.Title, 160) {
 			writeError(w, 400, "Введите название покупки до 160 символов")
 			return
@@ -115,7 +130,7 @@ func (s *Server) purchase(w http.ResponseWriter, r *http.Request, u auth.User) {
 		writeError(w, 400, "Проверьте покупку и её версию")
 		return
 	}
-	err := s.store.ChangePurchase(r.Context(), family, home, u.ID, store.Purchase{ID: item, CategoryID: input.CategoryID, Title: input.Title, Planned: input.Planned, Version: input.Version}, remove)
+	err := s.store.ChangePurchase(r.Context(), family, home, u.ID, store.Purchase{ID: item, CategoryID: input.CategoryID, Title: input.Title, Planned: input.Planned, Version: input.Version, BoughtAt: input.BoughtAt}, remove)
 	if err != nil {
 		s.serviceError(w, err)
 		return

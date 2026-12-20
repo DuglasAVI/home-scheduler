@@ -2,13 +2,13 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { useQueryClient } from '@tanstack/react-query';
 import { CloudOff, RefreshCw } from 'lucide-react';
 import { api, jsonOptions } from '../lib/api';
-import { discard, flush, pending, type Pending } from '../lib/outbox';
+import { discard, flush, isQueueKey, pending, type Pending } from '../lib/outbox';
 import { forget, remember, remembered, sessionKey } from '../lib/snapshots';
 import type { User } from '../lib/types';
 import { AuthScreen } from './AuthScreen';
 
 const SessionContext = createContext<{
-  user: User; offline: boolean; changes: Pending[]; logout: () => void;
+  user: User; offline: boolean; changes: Pending[]; logout: () => void; sync: () => Promise<void>;
 } | null>(null);
 export const useSession = () => useContext(SessionContext)!;
 
@@ -72,6 +72,7 @@ export function Session({ children }: { children: ReactNode }) {
       accept(null);
     };
     const queue = () => setChanges(current.current ? pending(current.current.id) : []);
+    let updateTimer: number | undefined;
     const storage = (event: StorageEvent) => {
       if (event.key === sessionKey && remembered()?.id !== current.current?.id) {
         epoch.current++;
@@ -80,9 +81,12 @@ export function Session({ children }: { children: ReactNode }) {
         setUser(undefined);
         retry();
       }
-      if (event.key?.startsWith('scheduler:outbox:')) {
+      if (event.key && current.current && isQueueKey(event.key, current.current.id)) {
         queue();
-        if (!event.newValue) void client.invalidateQueries({ type: 'active' });
+        if (!event.newValue) {
+          clearTimeout(updateTimer);
+          updateTimer = window.setTimeout(() => void client.invalidateQueries({ type: 'active' }), 150);
+        }
       }
     };
     window.addEventListener('scheduler:unauthorized', unauthorized);
@@ -99,6 +103,7 @@ export function Session({ children }: { children: ReactNode }) {
     retry();
     return () => {
       clearInterval(timer);
+      clearTimeout(updateTimer);
       window.removeEventListener('scheduler:unauthorized', unauthorized);
       window.removeEventListener('scheduler:queue', queue);
       window.removeEventListener('scheduler:storage-full', full);
@@ -125,7 +130,7 @@ export function Session({ children }: { children: ReactNode }) {
     } catch { if (current.current) window.alert('Не удалось завершить сеанс на сервере. Повторите выход при подключении к сети.'); }
   };
 
-  return <SessionContext.Provider key={user.id} value={{ user, offline, changes, logout }}>
+  return <SessionContext.Provider key={user.id} value={{ user, offline, changes, logout, sync }}>
     {(offline || changes.length > 0 || storageError) && <aside className="sync-status" aria-label="Синхронизация">
       <div role="status">
         {offline && <><CloudOff size={18}/> Офлайн</>}

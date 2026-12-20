@@ -177,6 +177,36 @@ const monthStart = "date_trunc('month',now(),'Europe/Moscow')"
 var ErrLimit = errors.New("dictation limit")
 var ErrDuplicate = errors.New("already received")
 
+// Keep one deduplication key per message, but rate-limit local commands
+// independently per sender, without reserving any provider budget.
+func (p *Postgres) ReserveLocalCommand(ctx context.Context, tg, msg int64) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(-$1::bigint)", tg); err != nil {
+		return err
+	}
+	var count int
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM ai_usage
+ WHERE local_command AND telegram_id=$1 AND created_at>=now()-interval '1 minute'`, tg).Scan(&count); err != nil {
+		return err
+	}
+	if count >= 20 {
+		return ErrLimit
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO ai_usage(telegram_id,message_id,voice_seconds,cost_micro,completed,local_command)
+ VALUES ($1,$2,0,0,true,true)`, tg, msg)
+	if isUniqueViolation(err) {
+		return ErrDuplicate
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // Serialize reservations even when requests overlap. A failed or interrupted call
 // keeps its conservative reservation because the provider may have billed it.
 func (p *Postgres) ReserveAI(ctx context.Context, tg, msg int64, seconds int) error {
@@ -192,7 +222,7 @@ func (p *Postgres) ReserveAI(ctx context.Context, tg, msg int64, seconds int) er
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(cost_micro) FILTER(WHERE created_at>=`+monthStart+`),0),
  count(*) FILTER(WHERE telegram_id=$1 AND created_at>=now()-interval '1 minute'),
  count(*) FILTER(WHERE telegram_id=$1 AND created_at>=now()-interval '24 hours')
- FROM ai_usage WHERE created_at>=LEAST(`+monthStart+`,now()-interval '24 hours')`, tg).Scan(&month, &minute, &day)
+ FROM ai_usage WHERE NOT local_command AND created_at>=LEAST(`+monthStart+`,now()-interval '24 hours')`, tg).Scan(&month, &minute, &day)
 	if err != nil {
 		return err
 	}
@@ -214,6 +244,6 @@ func (p *Postgres) ChargeAI(ctx context.Context, tg, msg, cost int64) error {
 }
 func (p *Postgres) AIStats(ctx context.Context) (count, voice, total int64, err error) {
 	err = p.db.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE voice_seconds>0),COALESCE(sum(cost_micro),0)
- FROM ai_usage WHERE created_at>=`+monthStart).Scan(&count, &voice, &total)
+ FROM ai_usage WHERE NOT local_command AND created_at>=`+monthStart).Scan(&count, &voice, &total)
 	return
 }

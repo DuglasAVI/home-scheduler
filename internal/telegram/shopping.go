@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/DuglasAVI/home-scheduler/internal/ai"
 	"github.com/DuglasAVI/home-scheduler/internal/store"
 )
 
@@ -22,6 +23,68 @@ var (
 
 const unknownHome = "Не смог определить дом. Используйте точное название, например «Надо купить хлеб для дома Дача»."
 const missingProduct = "Назовите от 1 до 20 покупок, до 160 символов каждая."
+
+// Dates and scheduling instructions take precedence over punctuation in a note.
+var calendarHint = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + changeDay +
+	`|среда|пятница|суббота|выходные|через|утром|дн[её]м|вечером|вчера|\d{1,2}:\d{2}|(?:0?[1-9]|[12]\d|3[01])[./](?:0[1-9]|1[0-2])` +
+	`|кажд\p{L}*|ежедневно|еженедельно|ежемесячно|ежегодно|по\s+(?:будням|выходным|понедельникам|вторникам|средам|четвергам|пятницам|субботам|воскресеньям)` +
+	`|\d{1,2}\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)` +
+	`|(?:напомн|напомин|предупред|уведом|заметк|запис|календар|событи|встреч|запланир)\p{L}*)(?:$|[^\p{L}\p{N}])`)
+
+// "в 5" can be a time, but the same construction after a number describes
+// a product such as "кофе 3 в 1".
+var hourHint = regexp.MustCompile(`(?i)(?:^|[^\d\s]\s+|[,;\n]\s*)в\s+(?:[01]?\d|2[0-3])(?:$|[^\p{L}\p{N}])`)
+
+// A pasted list has explicit separators. Keep multi-word names, conjunctions
+// and punctuation intact instead of applying speech recognition heuristics.
+func plainShoppingList(text string) []string {
+	if !strings.ContainsAny(text, ",\r\n") || ai.HasCalendarCommand(text) || calendarHint.MatchString(text) || hourHint.MatchString(text) {
+		return nil
+	}
+	if strings.HasPrefix(text, "\"") && strings.HasSuffix(text, "\"") && strings.Count(text, "\"") == 2 {
+		text = text[1 : len(text)-1]
+	}
+	var titles []string
+	for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\r' || r == '\n' }) {
+		line = strings.TrimSuffix(strings.TrimSpace(line), "\\")
+		start := 0
+		for i := 0; i <= len(line); i++ {
+			if i < len(line) && line[i] != ',' {
+				continue
+			}
+			// A decimal comma in "молоко 1,5 л" is part of the quantity.
+			if i > 0 && i+1 < len(line) && decimal.MatchString(line[i-1:i+2]) {
+				continue
+			}
+			if title := strings.TrimSpace(line[start:i]); title != "" {
+				titles = append(titles, title)
+			}
+			start = i + 1
+		}
+	}
+	if len(titles) < 2 {
+		return nil
+	}
+	return titles
+}
+
+func plainShoppingDraft(titles []string, homes []store.Home) (store.ShoppingDraft, string) {
+	var d store.ShoppingDraft
+	if len(titles) < 2 || len(titles) > 20 {
+		return d, missingProduct
+	}
+	for _, title := range titles {
+		if utf8.RuneCountInString(title) > 160 || strings.ContainsFunc(title, unicode.IsControl) {
+			return d, missingProduct
+		}
+	}
+	for _, h := range homes {
+		if h.Main && !h.Archived && h.ID != 0 {
+			return store.ShoppingDraft{HomeID: h.ID, HomeName: h.Name, Titles: titles}, ""
+		}
+	}
+	return d, unknownHome
+}
 
 func homeForms(name string) []string {
 	forms := []string{"для дома " + name, "в дом " + name, "дом " + name, "для " + name, "в " + name, "на " + name}
@@ -268,16 +331,23 @@ func shoppingDraft(text string, homes []store.Home, categories []store.ShoppingC
 	return d, list, false, msg
 }
 
-func (w *Worker) shoppingPreview(ctx context.Context, m *Message, l store.DictationLink, text string) string {
+func (w *Worker) shoppingPreview(ctx context.Context, m *Message, l store.DictationLink, text string, titles []string) string {
 	homes, err := w.assistant.db.Shopping(ctx, l.FamilyID)
 	if err != nil {
 		return unavailable
 	}
-	categories, err := w.assistant.db.ShoppingCategories(ctx, l.FamilyID)
-	if err != nil {
-		return unavailable
+	var d store.ShoppingDraft
+	var fallback bool
+	list, msg := "Ближайшие", ""
+	if titles != nil {
+		d, msg = plainShoppingDraft(titles, homes)
+	} else {
+		categories, err := w.assistant.db.ShoppingCategories(ctx, l.FamilyID)
+		if err != nil {
+			return unavailable
+		}
+		d, list, fallback, msg = shoppingDraft(text, homes, categories)
 	}
-	d, list, fallback, msg := shoppingDraft(text, homes, categories)
 	if msg != "" {
 		return msg
 	}

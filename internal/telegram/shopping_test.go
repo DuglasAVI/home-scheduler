@@ -1,10 +1,74 @@
 package telegram
 
 import (
-	"github.com/DuglasAVI/home-scheduler/internal/store"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/DuglasAVI/home-scheduler/internal/store"
 )
+
+const pastedList = `"морковь \
+картофель \
+зелень? \
+\
+фарш говяжий \
+курица бедро без кости ? \
+\
+горошек \
+огурцы \
+сливки безлактозные"`
+
+func TestPlainShoppingList(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{pastedList, []string{"морковь", "картофель", "зелень?", "фарш говяжий", "курица бедро без кости ?", "горошек", "огурцы", "сливки безлактозные"}},
+		{"молоко 1,5 л,сыр и зелень, яблоки 0,75 кг", []string{"молоко 1,5 л", "сыр и зелень", "яблоки 0,75 кг"}},
+		{"кофе 3 в 1, хлеб, вода 0.75 л", []string{"кофе 3 в 1", "хлеб", "вода 0.75 л"}},
+		{"  ,\r\n пакеты, ,\r\n\r\nбатарейки АА,бумага для дома Дача, ", []string{"пакеты", "батарейки АА", "бумага для дома Дача"}},
+		{"масло сливочное\nхлеб на Новый год", []string{"масло сливочное", "хлеб на Новый год"}},
+		{"\"А\", \"Б\"", []string{"\"А\"", "\"Б\""}},
+	} {
+		if got := plainShoppingList(tc.text); !slices.Equal(got, tc.want) {
+			t.Errorf("%q: got %q, want %q", tc.text, got, tc.want)
+		}
+	}
+	for _, text := range []string{
+		"хлеб молоко", "молоко 1,5 л", "хлеб,\n ,", "\n,\n",
+		"Завтра в 17:00 забрать заказ, напомни за час", "НА СРЕДУ, театр", "21 декабря, театр",
+		"Ужин, 19:30", "Через два дня, забрать заказ", "2026-12-19\nврач", "врач, 20.12",
+		"Напомни, купить хлеб", "В календарь Работа\nпозвонить", "В заметку добавь, что взять с собой",
+		"Создай карточку, полить цветы", "Каждую неделю, полить цветы", "Зарядка, по будням", "Йога, ежедневно",
+		"В 5, полить цветы", "Забрать заказ в 19, пункт выдачи", "Спорт, в 9", "Йога, 01.05",
+	} {
+		if got := plainShoppingList(text); got != nil {
+			t.Errorf("unexpected list for %q: %q", text, got)
+		}
+	}
+}
+
+func TestPlainShoppingDraft(t *testing.T) {
+	homes := []store.Home{{ID: 1, Name: "Дача"}, {ID: 2, Name: "Город", Main: true}}
+	titles := plainShoppingList("вода, уголь на дачу")
+	d, msg := plainShoppingDraft(titles, homes)
+	if msg != "" || d.HomeID != 2 || d.HomeName != "Город" || d.Planned || d.CategoryID != 0 || !slices.Equal(d.Titles, titles) {
+		t.Fatal(d, msg)
+	}
+	if _, msg := plainShoppingDraft(titles, homes[:1]); msg != unknownHome {
+		t.Fatal("missing main home", msg)
+	}
+	homes[1].Archived = true
+	if _, msg := plainShoppingDraft(titles, homes); msg != unknownHome {
+		t.Fatal("archived main home", msg)
+	}
+	for _, text := range []string{strings.Repeat("молоко,", 21), "хлеб," + strings.Repeat("я", 161), "сыр,хл\x00еб"} {
+		if _, msg := plainShoppingDraft(plainShoppingList(text), homes); msg != missingProduct {
+			t.Error(text, msg)
+		}
+	}
+}
 
 func TestPurchaseDraft(t *testing.T) {
 	homes := []store.Home{{ID: 1, Name: "Квартира", Main: true}, {ID: 2, Name: "Дача"}, {ID: 3, Name: "Лето", Archived: true}}

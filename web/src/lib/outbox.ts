@@ -5,23 +5,30 @@ import { api, ApiError, jsonOptions } from './api';
 import { keys, read } from './snapshots';
 import type { Entry, EntryInput, User } from './types';
 
-export type Item = { categoryId: number; id: number; title: string; author: string; planned: boolean; version: number };
-export type Home = { id: number; name: string; main: boolean; archived: boolean; items: Item[] };
-type Purchase = Pick<Item, 'title' | 'planned' | 'categoryId'>;
+export type Item = { categoryId: number; id: number; title: string; author: string; planned: boolean; version: number; boughtAt?: string; buyer?: string };
+export type Home = { id: number; name: string; main: boolean; archived: boolean; items: Item[]; bought?: Item[] };
+type Purchase = Pick<Item, 'title' | 'planned' | 'categoryId' | 'boughtAt'>;
 type Target = { family: number; id: number; version: number; title: string };
 export type Change = Target & (
   | { kind: 'entries'; input?: EntryInput & { deletedOccurrences?: string[] }; occurrence?: string; color: string; author: string }
-  | { kind: 'homes'; home: number; input?: Purchase }
+  | { kind: 'homes'; home: number; input?: Purchase; shoppingV2?: boolean }
 );
-export type Pending = Change & { owner: number; key: string; attempted: boolean; error?: string };
+export type Pending = Change & { owner: number; key: string; attempted: boolean; confirmedAt?: number; error?: string; order?: number };
 
 const prefix = (owner: number) => 'scheduler:outbox:' + owner + ':';
-const slot = (op: Pending) => prefix(op.owner) + op.key;
+// Old tabs interpret any input as an active item. Keep the shared lock and
+// drain legacy requests, but never expose new shopping changes to those tabs.
+const shoppingPrefix = (owner: number) => 'scheduler:shopping-v2:' + owner + ':';
+const slot = (op: Pending) => (op.kind === 'homes' && op.shoppingV2 ? shoppingPrefix : prefix)(op.owner) + op.key;
+export function isQueueKey(key: string, owner: number) {
+  return key.startsWith(prefix(owner)) || key.startsWith(shoppingPrefix(owner));
+}
 function notify() { window.dispatchEvent(new Event('scheduler:queue')); }
 
 export function pending(owner: number) {
-  return keys(prefix(owner)).map(key => read<Pending>(key))
-    .filter((op): op is Pending => op?.owner === owner);
+  return [...keys(shoppingPrefix(owner)), ...keys(prefix(owner))].map(key => read<Pending>(key))
+    .filter((op): op is Pending => op?.owner === owner)
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 }
 
 function store(op: Pending, visible = true) {
@@ -80,7 +87,10 @@ export function requestFor(op: Pending) {
   return { path, method, data: op.input && { ...op.input, version: op.version } };
 }
 
-async function send(client: QueryClient, op: Pending, immediate: boolean) {
+async function send(op: Pending, immediate: boolean) {
+  // A prior write succeeded, but the following GET may have hit a rate limit.
+  // Retrying only the read leaves the next request budget for unsent rows.
+  if (op.confirmedAt) return 'sent';
   const { path, method, data } = requestFor(op);
   if (!op.attempted) store({ ...op, attempted: true }, !immediate);
   try {
@@ -92,18 +102,34 @@ async function send(client: QueryClient, op: Pending, immediate: boolean) {
     if (!(reason instanceof ApiError)) throw reason;
     if ([0, 401, 408, 429].includes(reason.status) || reason.status >= 500) {
       notify();
-      return false;
+      return 'retry';
     }
     if (immediate) {
       discard(op);
       throw reason;
     }
     store({ ...op, attempted: true, error: reason.message });
-    return true;
+    return 'conflict';
   }
-  await client.invalidateQueries({ queryKey: [op.kind, op.owner, op.family] });
-  discard(op);
-  return true;
+  if (localStorage.getItem(slot(op))) store({ ...op, attempted: true, confirmedAt: Date.now() }, false);
+  return 'sent';
+}
+
+async function refresh(client: QueryClient, sent: Pending[]) {
+  const groups = new Map(sent.map(op => [op.kind + ':' + op.family, op]));
+  for (const { kind, owner, family } of groups.values()) {
+    try {
+      await client.invalidateQueries({ queryKey: [kind, owner, family] }, { throwOnError: true });
+    } catch {
+      // Keep local previews until the next successful read.
+      notify();
+      continue;
+    }
+    for (const op of sent) {
+      if (op.kind === kind && op.family === family) localStorage.removeItem(slot(op));
+    }
+    notify();
+  }
 }
 
 // Serialize edits and retries across tabs. The database also deduplicates
@@ -122,18 +148,49 @@ export function commit(client: QueryClient, owner: number, change: Change, offli
     }
     const key = previous?.key ?? crypto.randomUUID();
     const id = change.id || -(parseInt(key.slice(0, 12).replace('-', ''), 16) + 1);
-    const op = { ...next, id, key, owner, attempted: false };
-    if (offline || !navigator.onLine || previous) store(op);
-    else await send(client, op, true);
+    const op = { ...next, id, key, owner, attempted: false, order: previous?.order ?? Date.now(),
+      shoppingV2: next.kind === 'homes' };
+    if (offline || !navigator.onLine || previous) {
+      store(op, false);
+      if (previous && slot(previous) !== slot(op)) localStorage.removeItem(slot(previous));
+      notify();
+    } else if (await send(op, true) === 'sent') await refresh(client, [op]);
+  });
+}
+
+// Persist the complete list before starting any requests. Each title has
+// its own stable key so a pending row remains editable without a connection.
+export function queuePurchases(owner: number, family: number, home: number, inputs: Purchase[]) {
+  return locked(owner, async () => {
+    const saved: Pending[] = [];
+    const order = Date.now();
+    try {
+      for (const input of inputs) {
+        const key = crypto.randomUUID();
+        const id = -(parseInt(key.slice(0, 12).replace('-', ''), 16) + 1);
+        const op: Pending = { kind: 'homes', shoppingV2: true, family, home, id, version: 1, title: input.title,
+          input, owner, key, attempted: false, order: order + saved.length };
+        store(op, false);
+        saved.push(op);
+      }
+    } catch (error) {
+      for (const op of saved) localStorage.removeItem(slot(op));
+      throw error;
+    } finally { notify(); }
   });
 }
 
 export function flush(client: QueryClient, owner: number, active: () => boolean) {
   return locked(owner, async () => {
+    const sent: Pending[] = [];
     for (const op of pending(owner)) {
-      if (!active()) break;
-      if (!op.error && !await send(client, op, false)) break;
+      if (!active() || !navigator.onLine) break;
+      if (op.error) continue;
+      const result = await send(op, false);
+      if (result === 'retry') break;
+      if (result === 'sent') sent.push(op);
     }
+    if (active()) await refresh(client, sent);
   });
 }
 
@@ -184,15 +241,19 @@ export function localEntries(entries: Entry[], changes: Pending[], family: numbe
   return result;
 }
 
-export function localHomes(homes: Home[], changes: Pending[], family: number, user: User) {
+export function localHomes(homes: Home[], changes: Pending[], family: number, user: User, updatedAt = 0) {
   return homes.map(home => {
-    let items = home.items;
+    let items = [...home.items, ...(home.bought ?? [])];
     for (const op of changes) {
       if (op.kind !== 'homes' || op.family !== family || op.home !== home.id || op.error) continue;
+      if (op.confirmedAt && op.confirmedAt < updatedAt) continue;
       const original = items.find(item => item.id === op.id);
       items = items.filter(item => item.id !== op.id);
-      if (op.input) items = [...items, { ...op.input, id: op.id, version: op.version, author: original?.author ?? user.username }];
+      if (op.input) items.push({ ...op.input, id: op.id, version: op.version,
+        author: original?.author ?? user.username, buyer: op.input.boughtAt ? user.username : undefined });
     }
-    return { ...home, items };
+    const bought = items.filter(i => i.boughtAt)
+      .sort((a,b) => Date.parse(b.boughtAt!) - Date.parse(a.boughtAt!) || b.id - a.id);
+    return { ...home, items: items.filter(i => !i.boughtAt), bought: bought.length ? bought : undefined };
   });
 }

@@ -1,31 +1,35 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, ArchiveRestore, ArrowLeftRight, Check, Circle, House, Pencil, Plus, Star, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeftRight, Check, ChevronDown, Circle, CircleCheck, ClipboardList, House, Pencil, Plus, Star, Undo2, X } from 'lucide-react';
 import { api, jsonOptions } from '../lib/api';
 import { useSession } from './Session';
 import { snapshot } from '../lib/snapshots';
-import { commit, localHomes, type Home, type Item } from '../lib/outbox';
+import { commit, localHomes, queuePurchases, type Home, type Item } from '../lib/outbox';
+import { listError, purchaseTime, splitShoppingList } from '../lib/shopping';
 import { Dialog } from './Dialog';
 import './shopping.css';
 
 type Props = { familyId: number; userId: number };
 type Category = { id: number; name: string };
 type Change = { path: string; method: 'PUT' | 'POST'; data?: object }
-  | { home: number; item?: Item; input?: Pick<Item, 'title' | 'categoryId' | 'planned'> };
+  | { home: number; item?: Item; input: Pick<Item, 'title' | 'categoryId' | 'planned' | 'boughtAt'> };
 
-export function homesQuery(user: number, family?: number) {
-  return snapshot<{ homes: Home[]; categories: Category[] }>(['homes', user, family],
-    '/api/families/' + family + '/homes?categories=1');
+export function homesQuery(user: number, family?: number, all = false) {
+  return snapshot<{ homes: Home[]; categories: Category[]; fullHistory?: boolean }>(['homes', user, family],
+    '/api/families/' + family + '/homes?categories=1&bought=' + (all ? 'all' : 'recent'));
 }
 
 function useHomes({ familyId, userId }: Props) {
   const client = useQueryClient();
   const { user, changes, offline } = useSession();
   const base = '/api/families/' + familyId + '/homes';
+  const [all, setAll] = useState(false);
   const query = useQuery({
-    ...homesQuery(userId, familyId),
+    ...homesQuery(userId, familyId, all),
     refetchInterval: 10000, refetchOnMount: 'always',
   });
+  const { refetch } = query;
+  useEffect(() => { if (all) void refetch(); }, [all, refetch]);
   const change = useMutation({
     networkMode: 'always',
     mutationFn: async (action: Change) => {
@@ -33,7 +37,7 @@ function useHomes({ familyId, userId }: Props) {
         const { item, home, input } = action;
         return commit(client, userId, {
           kind: 'homes', family: familyId, id: item?.id ?? 0, version: item?.version ?? 1,
-          title: input?.title ?? item!.title, home, input,
+          title: input.title, home, input,
         }, offline);
       }
       const { method, path, data } = action;
@@ -47,7 +51,12 @@ function useHomes({ familyId, userId }: Props) {
     {!offline && query.isError && <button className="text-button" onClick={() => query.refetch()}>Не удалось обновить список. Повторить</button>}
     {change.error && <p className="form-error" role="alert">{change.error.message}</p>}
   </>;
-  return { homes: localHomes(query.data?.homes ?? [], changes, familyId, user), categories: query.data?.categories ?? [], change, feedback };
+  const history = {
+    full: query.data?.fullHistory === true,
+    loading: all && query.isFetching,
+    load: () => { if (all) void refetch(); else setAll(true); },
+  };
+  return { homes: localHomes(query.data?.homes ?? [], changes, familyId, user, query.dataUpdatedAt), categories: query.data?.categories ?? [], change, feedback, history };
 }
 
 export function HomeSettings(props: Props) {
@@ -95,11 +104,17 @@ const builtIn = [{ id: immediate, name: 'Ближайшие' }, { id: later, nam
 const listOf = (item: Item) => item.planned ? later : item.categoryId;
 const destination = (id: number) => ({ planned: id === later, categoryId: Math.max(0, id) });
 
-export function Shopping(props: Props) {
+export function Shopping(props: Props & { timezone: string }) {
   const { offline } = useSession();
-  const { homes, categories, change, feedback } = useHomes(props);
+  const { homes, categories, change, feedback, history } = useHomes(props);
   const client = useQueryClient();
   const [selected, setSelected] = useState(immediate);
+  const [last, setLast] = useState<number>();
+  useEffect(() => {
+    if (last == null) return;
+    const timer = window.setTimeout(() => setLast(undefined), 6500);
+    return () => window.clearTimeout(timer);
+  }, [last]);
   const [editor, setEditor] = useState<Category>();
   const lists = [...builtIn, ...categories];
   const current = lists.find(c => c.id === selected) ?? builtIn[0];
@@ -121,7 +136,7 @@ export function Shopping(props: Props) {
     {feedback}
     <div className="shop-tabs">
       {lists.map(list => <button key={list.id} aria-pressed={current.id === list.id} disabled={change.isPending}
-        onClick={() => setSelected(list.id)}>{list.name} <b>{count(list.id)}</b></button>)}
+        onClick={() => { setLast(undefined); setSelected(list.id); }}>{list.name} <b>{count(list.id)}</b></button>)}
     </div>
     {!offline && <div className="category-tools">
       <button className="text-button" disabled={change.isPending} onClick={() => open({ id: 0, name: '' })}><Plus size={17}/>Категория</button>
@@ -138,22 +153,44 @@ export function Shopping(props: Props) {
         {save.error && <p className="form-error" role="alert">{save.error.message}</p>}
         <button className="primary-button" disabled={save.isPending || !editor.name.trim()}>{editor.id ? 'Сохранить категорию' : 'Создать категорию'}</button>
         {editor.id > 0 && <button className="danger-button" type="button" disabled={save.isPending}
-          onClick={() => { if (window.confirm('Удалить пустую категорию во всех домах?')) save.mutate({ ...editor, remove: true }); }}>Удалить категорию</button>}
+          onClick={() => { if (window.confirm('Удалить пустую категорию во всех домах? Купленные товары останутся в истории «Ближайших».')) save.mutate({ ...editor, remove: true }); }}>Удалить категорию</button>}
       </form>
     </Dialog>}
-    {active.map(home => <HomeList key={home.id + ':' + current.id} home={home} selected={current.id} lists={lists} change={change} />)}
-    {count(current.id) > 0 && <small>Купили товар? Нажмите на кружок, чтобы сразу удалить его. Стрелки переносят товар в другой список.</small>}
+    {active.map(home => <HomeList key={home.id + ':' + current.id} home={home} selected={current.id} lists={lists}
+      change={change} history={history} family={props.familyId} timezone={props.timezone} last={last} setLast={setLast} />)}
   </main>;
 }
 
-function HomeList({ home, selected, lists, change }: {
+function HomeList({ home, selected, lists, change, history, family, timezone, last, setLast }: {
   home: Home;
   selected: number;
   lists: Category[];
   change: ReturnType<typeof useHomes>['change'];
+  history: ReturnType<typeof useHomes>['history'];
+  family: number;
+  timezone: string;
+  last?: number;
+  setLast: (id?: number) => void;
 }) {
+  const { offline, changes } = useSession();
+  const syncing = (item: Item) => changes.some(op => op.kind === 'homes' && op.family === family &&
+    op.home === home.id && op.id === item.id && !op.error && (!offline || op.attempted));
   const planned = selected === later;
   const items = home.items.filter(item => listOf(item) === selected);
+  const bought = (home.bought ?? []).filter(item => listOf(item) === selected);
+  const [expanded, setExpanded] = useState(true);
+  const [visible, setVisible] = useState(5);
+  const [paste, setPaste] = useState<string>();
+  const latest = bought.find(i => i.id === last);
+  function toggle(item: Item) {
+    const boughtAt = item.boughtAt ? undefined : new Date().toISOString();
+    change.mutate({ home: home.id, item, input: { title: item.title, ...destination(selected), boughtAt } }, {
+      onSuccess: () => {
+        setLast(boughtAt ? item.id : undefined);
+        if (boughtAt) setExpanded(true);
+      },
+    });
+  }
   const [moving, setMoving] = useState<Item>();
   const transfer = (item: Item, id: number) => change.mutate({
     home: home.id, item, input: { title: item.title, ...destination(id) },
@@ -163,15 +200,25 @@ function HomeList({ home, selected, lists, change }: {
   const [title, setTitle] = useState('');
   const reset = () => { setEditing(undefined); setTitle(''); };
   const submit = () => {
-    if (!title.trim() || change.isPending) return;
-    change.mutate({ home: home.id, item: editing, input: { title, ...destination(selected) } }, { onSuccess: reset });
+    if (!title.trim() || change.isPending || (editing && syncing(editing))) return;
+    change.mutate({ home: home.id, item: editing, input: { title: title.trim(), ...destination(selected) } }, { onSuccess: reset });
   };
   return <section className="home-list" aria-label={home.name}>
-    <h2 className="shop-house"><House size={21}/>{home.name}{home.main && <small>Основной</small>}</h2>
+    <div className="shop-head">
+      <h2 className="shop-house"><House size={21}/>{home.name}{home.main && <small>Основной</small>}</h2>
+      <button className="shop-paste" disabled={change.isPending || !!editing} onClick={() => { setLast(undefined); setPaste(''); }}>
+        <ClipboardList size={18}/>Вставить список
+      </button>
+    </div>
     <form className="shop-add" onSubmit={event => { event.preventDefault(); submit(); }}>
       <input ref={field} aria-label="Название покупки" maxLength={160} required autoComplete="off" readOnly={change.isPending}
+        onPaste={e => {
+          if (editing || change.isPending) return;
+          const text = e.clipboardData.getData('text');
+          if (splitShoppingList(text).length > 1) { e.preventDefault(); setLast(undefined); setPaste(text); }
+        }}
         placeholder={editing ? 'Изменить покупку' : planned ? 'Например, диван' : 'Что купить?'} value={title} onChange={event => setTitle(event.target.value)}/>
-      <button className="primary-button" disabled={change.isPending || !title.trim()} aria-label={editing ? 'Сохранить покупку' : 'Добавить покупку'}>
+      <button className="primary-button" disabled={change.isPending || !title.trim() || (editing && syncing(editing))} aria-label={editing ? 'Сохранить покупку' : 'Добавить покупку'}>
         {editing ? <Check/> : <Plus/>}<span>{editing ? 'Сохранить' : 'Добавить'}</span>
       </button>
       {editing && <button type="button" className="icon-button" title="Отмена" onClick={reset}><X/></button>}
@@ -179,23 +226,80 @@ function HomeList({ home, selected, lists, change }: {
     {items.map(item => {
       const move = lists.length > 2 ? 'Перенести' : planned ? 'В ближайшие' : 'В запланированные';
       return <div className="shop-row" key={item.id}>
-        <button className="icon-button buy" disabled={change.isPending || !!editing} aria-label={'Куплено ' + item.title} title="Куплено · удалить"
-          onClick={() => change.mutate({ home: home.id, item })}><Circle size={23}/></button>
-        <span>{item.title}<small>{item.author}</small></span>
-        <button className="icon-button" title={'Изменить ' + item.title} disabled={change.isPending}
+        <button className="icon-button buy" disabled={change.isPending || syncing(item) || !!editing} aria-label={'Куплено ' + item.title} title="Отметить купленным"
+          onClick={() => toggle(item)}><Circle size={23}/></button>
+        <span>{item.title}<small>{item.author}{syncing(item) && ' · Синхронизация…'}</small></span>
+        <button className="icon-button" title={'Изменить ' + item.title} disabled={change.isPending || syncing(item)}
           onClick={() => { setEditing(item); setTitle(item.title); field.current?.focus(); }}><Pencil size={17}/></button>
-        <button className="icon-button" title={move + ' · ' + item.title} disabled={change.isPending || !!editing}
+        <button className="icon-button" title={move + ' · ' + item.title} disabled={change.isPending || syncing(item) || !!editing}
           onClick={() => { if (lists.length > 2) { change.reset(); setMoving(item); } else transfer(item, planned ? immediate : later); }}><ArrowLeftRight size={19}/></button>
       </div>;
     })}
     {moving && <Dialog title="Перенести покупку" onClose={() => setMoving(undefined)}>
       <div className="entry-form">
         <strong>{moving.title} · {home.name}</strong>
-        {lists.filter(c => c.id !== selected).map(c => <button key={c.id} className="secondary-button" disabled={change.isPending}
+        {lists.filter(c => c.id !== selected).map(c => <button key={c.id} className="secondary-button" disabled={change.isPending || syncing(moving)}
           onClick={() => transfer(moving, c.id)}>{c.name}</button>)}
         {change.error && <p className="form-error" role="alert">{change.error.message}</p>}
       </div>
     </Dialog>}
-    {!items.length && <small className="shop-empty">{planned ? 'Пока ничего не запланировано' : 'Список пока пуст'}</small>}
+    {!items.length && <small className="shop-empty">{bought.length ? 'Всё куплено' : planned ? 'Пока ничего не запланировано' : 'Список пока пуст'}</small>}
+    {latest && <div className="shop-undo" role="status">
+      <span>Куплено · {latest.title}</span>
+      <button disabled={change.isPending || syncing(latest)} onClick={() => toggle(latest)}>Отменить</button>
+    </div>}
+    {bought.length > 0 && <div className="shop-history">
+      <button className="history-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        <ChevronDown size={18}/>Куплено <b>{!history.full && bought.length > 50 ? '50+' : bought.length}</b>
+      </button>
+      {expanded && <>
+        {bought.slice(0, visible).map(item => <div className="shop-row purchased" key={item.id}>
+          <CircleCheck size={22} aria-hidden="true"/>
+          <span><s>{item.title}</s><small>{item.buyer} · <time dateTime={item.boughtAt}>{purchaseTime(item.boughtAt!, timezone)}</time></small></span>
+          <button className="restore-buy" aria-label={'Вернуть ' + item.title} disabled={change.isPending || syncing(item)} onClick={() => toggle(item)}>
+            <Undo2 size={18}/>Вернуть
+          </button>
+        </div>)}
+        {visible < bought.length && <button className="text-button" onClick={() => setVisible(visible + 10)}>Показать ещё</button>}
+        {visible >= bought.length && !history.full && bought.length > 50 &&
+          <button className="text-button" disabled={offline || history.loading} onClick={history.load}>
+            {offline ? 'Ранние покупки доступны с интернетом' : 'Загрузить всю историю'}
+          </button>}
+      </>}
+    </div>}
+    {paste !== undefined && <PasteList family={family} home={home} list={lists.find(c => c.id === selected)!}
+      initial={paste} close={() => setPaste(undefined)} />}
   </section>;
+}
+
+function PasteList({ family, home, list, initial, close }: {
+  family: number; home: Home; list: Category; initial: string; close: () => void;
+}) {
+  const { user, offline, sync } = useSession();
+  const [text, setText] = useState(initial);
+  const titles = splitShoppingList(text);
+  const error = listError(titles);
+  const add = useMutation({
+    networkMode: 'always',
+    mutationFn: () => queuePurchases(user.id, family, home.id, titles.map(title => ({ title, ...destination(list.id) }))),
+    onSuccess: () => { close(); if (!offline) void sync(); },
+  });
+  return <Dialog title="Вставить список" onClose={() => !add.isPending && close()}>
+    <form className="entry-form paste-form" onSubmit={event => {
+      event.preventDefault();
+      if (titles.length && !error && !add.isPending) add.mutate();
+    }}>
+      <strong>{home.name} · {list.name}</strong>
+      <label>Список покупок
+        <textarea autoFocus rows={5} value={text} readOnly={add.isPending} onChange={event => setText(event.target.value)}
+          placeholder={'Морковь, картофель\nФарш говяжий\nМолоко 1,5 л'}/>
+      </label>
+      <small>До 20 позиций. Разделяйте запятыми или переносами строк.</small>
+      {!error && titles.length > 0 && <ol>{titles.map((title,i) => <li key={i}>{title}</li>)}</ol>}
+      {(error || add.error) && <p className="form-error" role="alert">{error ?? add.error?.message}</p>}
+      <button className="primary-button" disabled={!titles.length || !!error || add.isPending}>
+        Добавить в список{titles.length ? ' · ' + titles.length : ''}
+      </button>
+    </form>
+  </Dialog>;
 }

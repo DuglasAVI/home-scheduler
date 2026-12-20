@@ -35,6 +35,12 @@ var (
 	bookingDay       = regexp.MustCompile(`(?i)` + separator + `(?:на|во?)\s+((?:` + weekdayName + `)(?:\s+(?:следующей|этой) недели)?(?:\s+в\s+\d{1,2}(?::\d{2})?(?:\s+(?:утра|вечера|дня))?)?)[\s,.!?]*$`)
 )
 
+// HasCalendarCommand lets the bot recognize explicit dictation instructions
+// before interpreting commas or newlines as list separators.
+func HasCalendarCommand(text string) bool {
+	return createPrefix.MatchString(text) || notesMarker.MatchString(text) || reminderMarker.MatchString(text)
+}
+
 // Only infer a second date when the card already has its own date and
 // the appointment ends with a single weekday, optionally followed by a clock.
 func splitBooking(main string) (string, string) {

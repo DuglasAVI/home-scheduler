@@ -11,6 +11,27 @@ const event: Pending = { ...common, kind: 'entries', color: '#ffffff', author: '
 } };
 
 describe('offline edits', () => {
+  it('hides a confirmed temporary row once a fresh snapshot contains the server row', () => {
+    const saved = { id: 11, title: 'Хлеб', categoryId: 0, planned: false, author: 'test', version: 1 };
+    const home = { id: 3, name: 'Дом', main: true, archived: false, items: [saved] };
+    const changes = [{ ...item, attempted: true, confirmedAt: 123 }];
+    expect(localHomes([home], changes, 7, user, 124)[0].items).toEqual([saved]);
+    expect(localHomes([{ ...home, items: [] }], changes, 7, user, 122)[0].items[0].id).toBe(item.id);
+  });
+  it('keeps offline purchases, buyer and original timestamp until confirmation or undo', () => {
+    const boughtAt = '2026-03-01T10:15:00.000Z';
+    const done = { ...item, input: { ...item.input!, boughtAt } };
+    const saved: Pending = { ...common, ...compose(done, item)! };
+    const homes = [{ id: 3, main: true, name: 'Дом', archived: false, items: [] }];
+    const preview = localHomes(homes, [saved], 7, user)[0];
+    expect(preview.items).toHaveLength(0);
+    expect(preview.bought?.[0]).toMatchObject({ title: 'Хлеб', buyer: user.username, boughtAt });
+    expect(requestFor(saved)).toMatchObject({ method: 'POST', data: { boughtAt } });
+    const undo: Pending = { ...common, ...compose(item, saved)! };
+    expect(localHomes([preview], [undo], 7, user)[0].items).toHaveLength(1);
+    expect(localHomes([preview], [undo], 7, user)[0].bought).toBeUndefined();
+    expect(requestFor({ ...undo, id: 10, version: 3 })).toMatchObject({ method: 'PUT', data: { version: 3 } });
+  });
   it('merges an unsent edit into the creation and cancels a purchase bought offline', () => {
     const moved = { ...item, input: { ...item.input!, planned: true } };
     expect(compose(moved, item)).toEqual(moved);

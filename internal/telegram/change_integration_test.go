@@ -16,6 +16,7 @@ import (
 
 	"github.com/DuglasAVI/home-scheduler/internal/ai"
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+	"github.com/DuglasAVI/home-scheduler/internal/store"
 	"github.com/DuglasAVI/home-scheduler/internal/testdb"
 )
 
@@ -78,6 +79,7 @@ func TestTextChangesAndPurchases(t *testing.T) {
 	w := NewWorker(db, NewClient("fake", srv.URL), "https://example.test")
 	w.botID = 888
 	w.EnableDictation(db, ai.Client{})
+	w.assistant.slots = make(chan struct{}, 1)
 	w.SetNow(func() time.Time { return time.Date(2026, 12, 15, 22, 10, 0, 0, time.UTC) })
 	m := Message{From: User{ID: tg}, Chat: Chat{ID: tg, Type: "private"}}
 	receive := func() response {
@@ -97,6 +99,14 @@ func TestTextChangesAndPurchases(t *testing.T) {
 		msg.Text = text
 		w.handleUpdate(ctx, Update{Message: &msg})
 		res := receive()
+		// The fake Telegram server publishes the preview before the worker
+		// has bound its editor. Wait for this job before confirming its draft.
+		select {
+		case w.assistant.slots <- struct{}{}:
+			<-w.assistant.slots
+		case <-time.After(4 * time.Second):
+			t.Fatal("preview job did not finish")
+		}
 		for _, s := range expect {
 			if !strings.Contains(res.Text, s) {
 				t.Fatalf("expected %q in %s", s, res.Text)
@@ -183,5 +193,46 @@ func TestTextChangesAndPurchases(t *testing.T) {
 	homes, err := db.Shopping(ctx, f.ID)
 	if err != nil || len(homes) != 3 || len(homes[0].Items) != 0 || len(homes[1].Items) != 2 || homes[1].Items[0].Planned || len(homes[2].Items) != 1 || !homes[2].Items[0].Planned || homes[2].Items[0].Title != "диван" {
 		t.Fatal(homes, err)
+	}
+
+	// Exhaust the AI budget without blocking a local shopping list.
+	if _, err := db.DB().Exec("INSERT INTO ai_usage(telegram_id,message_id,voice_seconds,cost_micro) VALUES ($1,99,0,$2)", tg, store.MonthBudget); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetMainHome(ctx, f.ID, homes[2].ID); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"морковь", "картофель", "зелень?", "фарш говяжий", "курица бедро без кости ?", "горошек", "огурцы", "сливки безлактозные"}
+	data = preview(pastedList, "Прио · Ближайшие", "• "+strings.Join(want, "\n• "))
+	homes, err = db.Shopping(ctx, f.ID)
+	if err != nil || len(homes) != 3 || homes[0].Name != "Прио" || len(homes[0].Items) != 1 {
+		t.Fatal("saved before confirmation", homes, err)
+	}
+	confirm(data)
+	confirm(preview("вода 1,5 л, сыр и зелень", "Прио · Ближайшие", "• вода 1,5 л\n• сыр и зелень"))
+	want = append(want, "вода 1,5 л", "сыр и зелень")
+	homes, err = db.Shopping(ctx, f.ID)
+	if err != nil || len(homes) != 3 || homes[0].Name != "Прио" || len(homes[0].Items) != 1+len(want) || len(homes[1].Items) != 0 || len(homes[2].Items) != 2 {
+		t.Fatal(homes, err)
+	}
+	for i, item := range homes[0].Items[1:] {
+		if item.Title != want[i] || item.Planned || item.CategoryID != 0 {
+			t.Errorf("expected %q in nearest purchases, got %+v", want[i], item)
+		}
+	}
+	preview("Поставь напоминание на среду, записать собаку на груминг во вторник", "Записать собаку на груминг")
+	if n, v, cost, err := db.AIStats(ctx); err != nil || n != 1 || v != 0 || cost != store.MonthBudget {
+		t.Fatal(n, v, cost, err)
+	}
+	if err := db.ReserveLocalCommand(ctx, tg, m.ID); !errors.Is(err, store.ErrDuplicate) {
+		t.Fatal("duplicate local command", err)
+	}
+	for i := m.ID + 1; i <= 20; i++ {
+		if err := db.ReserveLocalCommand(ctx, tg, i); err != nil {
+			t.Fatal(i, err)
+		}
+	}
+	if err := db.ReserveLocalCommand(ctx, tg, 21); !errors.Is(err, store.ErrLimit) {
+		t.Fatal("local rate limit", err)
 	}
 }

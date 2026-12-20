@@ -168,6 +168,18 @@ func parse(raw string, calendars []calendar.MemberCalendar, allowPersonal bool, 
 	return in, nil
 }
 
+// LocalBooking lets the worker select the free quota before reserving any AI budget.
+func LocalBooking(text string, now time.Time, calendars []calendar.MemberCalendar) (calendar.EntryInput, bool) {
+	d, err := splitDictation(text, now)
+	if err != nil {
+		return calendar.EntryInput{}, false
+	}
+	if personal, _ := calendarRequest(d.text, calendars); personal {
+		return calendar.EntryInput{}, false
+	}
+	return d.bookingDraft()
+}
+
 // Parse returns the usage estimate in millionths of a rouble for Alice AI LLM Flash.
 // Zero on success means local parsing. Negative means missing usage data. The caller then retains the reservation.
 func (c Client) Parse(ctx context.Context, text string, now time.Time, calendars []calendar.MemberCalendar) (calendar.EntryInput, int64, error) {
