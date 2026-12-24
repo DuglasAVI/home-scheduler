@@ -120,4 +120,56 @@ func TestShoppingTwoDevices(t *testing.T) {
 	visible(t, b.Locator(".purchased:has-text('Лена')"))
 	click(t, a, "Вернуть Кефир 1%", true)
 	fast(b, ".shop-row:not(.purchased):has-text('Кефир 1%')")
+
+	// Swipe only reveals the action. Undo offline leaves the server row intact.
+	if err = b.Context().SetOffline(true); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, b.Locator(".sync-status:has-text('Офлайн')"))
+	if _, err = b.Locator(".active-row").Evaluate(`el=>{
+  for (const [type,x] of [['touchstart',215],['touchend',90]]) {
+    const touch=new Touch({identifier:1,target:el,clientX:x,clientY:100})
+    el.dispatchEvent(new TouchEvent(type,{bubbles:true,touches:type==='touchstart'?[touch]:[],changedTouches:[touch]}))
+  }
+ }`, nil); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, b.Locator(".row-delete"))
+	screenshot(t, b, "shopping-delete-mobile.png")
+	click(t, b, "Удалить Кефир 1%", true)
+	visible(t, b.Locator(".shop-empty"))
+	click(t, b, "Отменить", true)
+	visible(t, b.Locator(".active-row:has-text('Кефир 1%')"))
+	if err = b.Context().SetOffline(false); err != nil {
+		t.Fatal(err)
+	}
+	click(t, a, "Изменить Кефир 1%", true)
+	click(t, a, "Удалить позицию", true)
+	visible(t, a.Locator(".removal-notices"))
+	click(t, a, "Отменить", true)
+	visible(t, a.Locator(".active-row:has-text('Кефир 1%')"))
+	fillLabel(t, a, "Название покупки", "Чай")
+	click(t, a, "Добавить покупку", true)
+	click(t, a, "Куплено Чай", true)
+	fast(b, ".purchased:has-text('Чай')")
+	click(t, b, "Очистить историю", true)
+	screenshot(t, b, "shopping-clear-mobile.png")
+	click(t, b, "Отмена", true)
+	visible(t, b.Locator(".purchased:has-text('Чай')"))
+	click(t, b, "Очистить историю", true)
+	click(t, b, "Удалить историю списка", true)
+	if err = a.Locator(".shop-history").WaitFor(playwright.LocatorWaitForOptions{State: playwright.WaitForSelectorStateHidden, Timeout: playwright.Float(3000)}); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.Locator(".active-row").Hover(); err != nil {
+		t.Fatal(err)
+	}
+	click(t, a, "Удалить Кефир 1%", true)
+	visible(t, a.Locator(".removal-notices"))
+	visible(t, b.Locator(".active-row:has-text('Кефир 1%')"))
+	visible(t, b.Locator(".shop-empty"))
+	var n int
+	if err = db.DB().QueryRow("SELECT count(*) FROM shopping_items WHERE title IN ('Кефир 1%','Чай')").Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
 }

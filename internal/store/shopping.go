@@ -46,7 +46,7 @@ func (p *Postgres) ShoppingBoard(ctx context.Context, family int64, history int)
    UNION ALL
    SELECT (recent.item).* FROM (
      SELECT s AS item, row_number() OVER (PARTITION BY planned,category_id ORDER BY bought_at DESC,id DESC) AS position
-     FROM shopping_items s WHERE $2::int<>0 AND s.home_id=h.id AND s.bought_at IS NOT NULL
+     FROM shopping_items s WHERE $2::int<>0 AND s.home_id=h.id AND s.bought_at > `+historyCutoff+`
    ) recent WHERE $2<0 OR recent.position<=$2
  ) i ON NOT h.archived
  LEFT JOIN users u ON u.id=i.created_by
@@ -108,6 +108,11 @@ func (p *Postgres) ChangePurchase(ctx context.Context, family, home, user int64,
 	if err := claimOperation(ctx, tx, user); err != nil {
 		return err
 	}
+	// Honor receipts even when an already applied offline write is replayed
+	// after the retention window. Never expire a new write on arrival.
+	if item.BoughtAt != nil && !item.BoughtAt.After(time.Now().Add(-purchaseRetention)) {
+		return ErrPurchaseExpired
+	}
 	dest := ShoppingDraft{HomeID: home, CategoryID: item.CategoryID, Planned: item.Planned}
 	if !legacyBuy && !ValidPurchaseTitle(item.Title) {
 		return calendar.ErrValidation
@@ -126,7 +131,7 @@ func (p *Postgres) ChangePurchase(ctx context.Context, family, home, user int64,
 		result, err = tx.ExecContext(ctx, "UPDATE shopping_items SET bought_at=now(),bought_by=$4,version=version+1 WHERE home_id=$1 AND id=$2 AND version=$3 AND bought_at IS NULL", home, item.ID, item.Version, user)
 	case item.ID != 0:
 		result, err = tx.ExecContext(ctx, `UPDATE shopping_items SET title=$4,planned=$5,category_id=NULLIF($6::bigint,0),version=version+1,
- bought_at=$7,bought_by=$8 WHERE home_id=$1 AND id=$2 AND version=$3`, home, item.ID, item.Version, item.Title, item.Planned, item.CategoryID, item.BoughtAt, buyer)
+ bought_at=$7,bought_by=$8 WHERE home_id=$1 AND id=$2 AND version=$3 AND (bought_at IS NULL OR bought_at > `+historyCutoff+`)`, home, item.ID, item.Version, item.Title, item.Planned, item.CategoryID, item.BoughtAt, buyer)
 	default:
 		result, err = insertItem(ctx, tx, dest, user, item.Title, item.BoughtAt)
 	}
@@ -310,7 +315,7 @@ func (p *Postgres) CurrentPurchase(ctx context.Context, user, family, home, item
  FROM shopping_items i JOIN homes h ON h.id=i.home_id
  JOIN family_members m ON m.family_id=h.family_id AND NOT m.removed
  JOIN users u ON u.id=i.created_by LEFT JOIN users b ON b.id=i.bought_by
- WHERE m.user_id=$1 AND h.family_id=$2 AND h.id=$3 AND NOT h.archived AND i.id=$4`, user, family, home, item).
+ WHERE m.user_id=$1 AND h.family_id=$2 AND h.id=$3 AND NOT h.archived AND i.id=$4 AND (i.bought_at IS NULL OR i.bought_at > `+historyCutoff+`)`, user, family, home, item).
 		Scan(&i.ID, &i.Title, &i.Planned, &i.CategoryID, &i.Version, &i.Author, &i.BoughtAt, &i.Buyer)
 	return i, err
 }

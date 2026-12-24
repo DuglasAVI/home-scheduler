@@ -88,3 +88,19 @@
   .purchased small { font-size:13px; }
   .app-dialog:has(.paste-form) h2 { font-size:22px; }
 }
+
+.history-tools { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0 12px; margin-top:6px; }
+.shop-danger, .row-delete { color:var(--danger); }
+.active-row { touch-action:pan-y pinch-zoom; }
+.active-row:not(:hover):not(:focus-within):not([data-revealed=true]) .row-delete { opacity:0; pointer-events:none; }
+.removal-notices {
+  position:fixed; z-index:20; left:50%; transform:translateX(-50%); bottom:calc(12px + env(safe-area-inset-bottom));
+  width:min(440px, calc(100% - 24px)); max-height:40dvh; overflow-y:auto; border-radius:12px;
+}
+.removal-notices .shop-undo { position:static; margin:0; }
+.removal-notices .shop-undo + .shop-undo { margin-top:4px; }
+@media (hover:none), (max-width:640px) {
+  .active-row:not([data-revealed=true]) .row-delete { display:none; }
+  .active-row[data-revealed=true] .row-delete { background:var(--danger); color:var(--primitive-paper); border-radius:8px; }
+  .active-row[data-revealed=true] button:not(.row-delete):not(.buy) { display:none; }
+}

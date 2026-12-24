@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { CloudOff, RefreshCw } from 'lucide-react';
 import { api, jsonOptions } from '../lib/api';
 import { purchaseTime } from '../lib/shopping';
-import { discard, flush, isQueueKey, pending, rebasePurchase, resolvePurchase, type Pending } from '../lib/outbox';
+import { discard, flush, isQueueKey, pending, undoRemoval, rebasePurchase, resolvePurchase, type Pending } from '../lib/outbox';
 import { forget, remember, remembered, sessionKey } from '../lib/snapshots';
 import type { User } from '../lib/types';
 import { AuthScreen } from './AuthScreen';
@@ -148,7 +148,38 @@ export function Session({ children }: { children: ReactNode }) {
       </details>)}
     </aside>}
     {children}
+    <RemovalNotices changes={changes} sync={sync}/>
   </SessionContext.Provider>;
+}
+
+// Keep deadlines alive across page navigation and restore them after a reload.
+function RemovalNotices({ changes, sync }: { changes: Pending[]; sync: () => Promise<void> }) {
+  const [now, setNow] = useState(Date.now);
+  const [error, setError] = useState('');
+  const waiting = changes.filter(op => op.removal && !op.attempted && op.removal.deadline > now);
+  const next = waiting[0]?.removal?.deadline;
+  useEffect(() => {
+    if (!next) return;
+    const timer = window.setTimeout(() => {
+      setNow(Date.now());
+      if (navigator.onLine) void sync();
+    }, Math.max(0, next - Date.now()) + 1);
+    return () => window.clearTimeout(timer);
+  }, [next, sync]);
+  if (!waiting.length) return null;
+  return <div className="removal-notices" role="status">
+    {waiting.map(op => <div key={op.key} className="shop-undo">
+      <span title={op.title}>Позиция удалена · {op.title}</span>
+      <button onClick={async () => {
+        try {
+          await undoRemoval(op);
+          setError('');
+          if (op.removal?.previous && navigator.onLine) void sync();
+        } catch (reason) { setError((reason as Error).message); }
+      }}>Отменить</button>
+    </div>)}
+    {error && <p className="form-error">{error}</p>}
+  </div>;
 }
 
 function PurchaseConflict({ op, sync, offline }: { op: Pending; sync: () => Promise<void>; offline: boolean }) {

@@ -13,20 +13,23 @@ export type Change = Target & (
   | { kind: 'entries'; input?: EntryInput & { deletedOccurrences?: string[] }; occurrence?: string; color: string; author: string }
   | { kind: 'homes'; home: number; input?: Purchase; shoppingV2?: boolean; base?: Item; current?: Item; timezone?: string; retryKey?: string }
 );
-export type Pending = Change & { owner: number; key: string; attempted: boolean; confirmedAt?: number; error?: string; order?: number };
+export type Pending = Change & { owner: number; key: string; attempted: boolean; confirmedAt?: number; error?: string; order?: number;
+  removal?: { deadline: number; previous?: Pending } };
 
 const prefix = (owner: number) => 'scheduler:outbox:' + owner + ':';
 // Old tabs interpret any input as an active item. Keep the shared lock and
 // drain legacy requests, but never expose new shopping changes to those tabs.
 const shoppingPrefix = (owner: number) => 'scheduler:shopping-v2:' + owner + ':';
-const slot = (op: Pending) => (op.kind === 'homes' && op.shoppingV2 ? shoppingPrefix : prefix)(op.owner) + op.key;
+// A legacy tab would interpret DELETE as a purchase. Keep removals separate.
+const removalPrefix = (owner: number) => 'scheduler:discard:' + owner + ':';
+const slot = (op: Pending) => (op.removal ? removalPrefix : op.kind === 'homes' && op.shoppingV2 ? shoppingPrefix : prefix)(op.owner) + op.key;
 export function isQueueKey(key: string, owner: number) {
-  return key.startsWith(prefix(owner)) || key.startsWith(shoppingPrefix(owner));
+  return key.startsWith(removalPrefix(owner)) || key.startsWith(prefix(owner)) || key.startsWith(shoppingPrefix(owner));
 }
 function notify() { window.dispatchEvent(new Event('scheduler:queue')); }
 
 export function pending(owner: number) {
-  return [...keys(shoppingPrefix(owner)), ...keys(prefix(owner))].map(key => read<Pending>(key))
+  return [...keys(removalPrefix(owner)), ...keys(shoppingPrefix(owner)), ...keys(prefix(owner))].map(key => read<Pending>(key))
     .filter((op): op is Pending => op?.owner === owner)
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 }
@@ -50,7 +53,7 @@ export function compose(change: Change, previous?: Pending): Change | undefined 
     if (change.id < 0) throw new Error('Обновите список перед изменением.');
     return change;
   }
-  if (previous.attempted) throw new Error('Дождитесь подтверждения предыдущего изменения или проверьте очередь.');
+  if (previous.removal || previous.attempted) throw new Error('Дождитесь подтверждения предыдущего изменения или проверьте очередь.');
   if (previous.kind === 'entries' && change.kind === 'entries') {
     if (change.id < 0 && change.occurrence && !change.input && previous.input) {
       // Older open tabs also forward all fields of input when flushing the shared queue.
@@ -84,6 +87,7 @@ export function requestFor(op: Pending) {
     return { path: base + '/entries' + suffix + query, method, data };
   }
   const path = base + '/homes/' + op.home + '/items' + suffix + (op.input ? '' : '/' + op.version);
+  if (op.removal) return { path: path + '/discard', method: 'DELETE', data: undefined };
   return { path, method, data: op.input && { ...op.input, version: op.version } };
 }
 
@@ -167,6 +171,33 @@ export function commit(client: QueryClient, owner: number, change: Change, offli
   });
 }
 
+// Delay dispatch, not just the UI. Undo needs no network and never recreates
+// an item that somebody else has bought, changed or removed in the meantime.
+export function removePurchase(owner: number, family: number, home: number, item: Item) {
+  return locked(owner, async () => {
+    const previous = pending(owner).find(op => op.kind === 'homes' && op.family === family && op.id === item.id);
+    if (item.boughtAt || (item.id < 0 && !previous) || (previous && (previous.kind !== 'homes' ||
+        previous.home !== home || previous.attempted || previous.removal || !previous.input || previous.input.boughtAt ||
+        previous.base?.boughtAt || previous.version !== item.version)))
+      throw new Error('Сначала синхронизируйте изменения этой покупки.');
+    const now = Date.now();
+    store({ kind: 'homes', owner, family, home, id: item.id, version: item.version, title: item.title,
+      attempted: false, key: crypto.randomUUID(), order: now, removal: { deadline: now + 10_000, previous } }, false);
+    if (previous) localStorage.removeItem(slot(previous));
+    notify();
+  });
+}
+
+export function undoRemoval(op: Pending) {
+  const clicked = Date.now();
+  return locked(op.owner, async () => {
+    const saved = read<Pending>(slot(op));
+    if (!saved?.removal || saved.attempted || saved.removal.deadline <= clicked) return;
+    if (saved.removal.previous) store(saved.removal.previous, false);
+    discard(saved);
+  });
+}
+
 // Persist the complete list before starting any requests. Each title has
 // its own stable key so a pending row remains editable without a connection.
 export function queuePurchases(owner: number, family: number, home: number, inputs: Purchase[]) {
@@ -190,11 +221,19 @@ export function queuePurchases(owner: number, family: number, home: number, inpu
 }
 
 export function flush(client: QueryClient, owner: number, active: () => boolean) {
+  // Both the lock and earlier requests can delay this flush beyond the
+  // deadline while a timely undo waits behind it in the same queue.
+  const started = Date.now();
   return locked(owner, async () => {
     const sent: Pending[] = [];
     for (const op of pending(owner)) {
       if (!active() || !navigator.onLine) break;
       if (op.error) continue;
+      if (op.removal) {
+        if (op.removal.deadline > started) continue;
+        // An offline addition has no server counterpart.
+        if (op.id < 0) { discard(op); continue; }
+      }
       const result = await send(op, false);
       if (result === 'retry') break;
       if (result === 'sent') sent.push(op);
@@ -259,11 +298,13 @@ export function localHomes(homes: Home[], changes: Pending[], family: number, us
       if (op.kind !== 'homes' || op.family !== family || op.home !== home.id || op.error) continue;
       if (op.confirmedAt && op.confirmedAt < updatedAt) continue;
       const original = items.find(item => item.id === op.id);
+      if (op.removal && original && (original.version !== op.version || original.boughtAt)) continue;
       items = items.filter(item => item.id !== op.id);
       if (op.input) items.push({ ...op.input, id: op.id, version: op.version,
         author: original?.author ?? user.username, buyer: op.input.boughtAt ? user.username : undefined });
     }
-    const bought = items.filter(i => i.boughtAt)
+    const cutoff = Date.now() - 90 * 86_400_000;
+    const bought = items.filter(i => i.boughtAt && Date.parse(i.boughtAt) > cutoff)
       .sort((a,b) => Date.parse(b.boughtAt!) - Date.parse(a.boughtAt!) || b.id - a.id);
     return { ...home, items: items.filter(i => !i.boughtAt), bought: bought.length ? bought : undefined };
   });

@@ -19,7 +19,7 @@ describe('offline edits', () => {
     expect(localHomes([{ ...home, items: [] }], changes, 7, user, 122)[0].items[0].id).toBe(item.id);
   });
   it('keeps offline purchases, buyer and original timestamp until confirmation or undo', () => {
-    const boughtAt = '2026-03-01T10:15:00.000Z';
+    const boughtAt = new Date().toISOString();
     const done = { ...item, input: { ...item.input!, boughtAt } };
     const saved: Pending = { ...common, ...compose(done, item)! };
     const homes = [{ id: 3, main: true, name: 'Дом', archived: false, items: [] }];

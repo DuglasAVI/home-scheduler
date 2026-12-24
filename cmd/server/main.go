@@ -45,6 +45,7 @@ func run() error {
 		return err
 	}
 	defer database.Close()
+	go cleanShoppingHistory(ctx, database)
 	static, err := web.Dist()
 	if err != nil {
 		return err
@@ -66,4 +67,22 @@ func run() error {
 		return err
 	}
 	return nil
+}
+
+func cleanShoppingHistory(ctx context.Context, db *store.Postgres) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		cleanup, cancel := context.WithTimeout(ctx, time.Minute)
+		err := db.PurgePurchaseHistory(cleanup)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.Error("purchase history cleanup failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }

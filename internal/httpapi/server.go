@@ -59,6 +59,8 @@ func (s *Server) routes() {
 	s.mux.Handle("POST "+purchases, s.require(s.purchase))
 	s.mux.Handle("PUT "+purchases+"/{itemID}", s.require(s.purchase))
 	s.mux.Handle("DELETE "+purchases+"/{itemID}/{version}", s.require(s.purchase))
+	s.mux.Handle("DELETE "+purchases+"/{itemID}/{version}/discard", s.require(s.discardPurchase))
+	s.mux.Handle("POST "+homes+"/{homeID}/history/clear", s.require(s.clearPurchaseHistory))
 	s.mux.HandleFunc("GET /healthz", s.health)
 	s.mux.HandleFunc("GET /miniapp/{$}", miniAppPage)
 	s.mux.HandleFunc("GET /miniapp/probe.js", miniAppScript)

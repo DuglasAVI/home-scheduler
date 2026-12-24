@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, ArchiveRestore, ArrowLeftRight, Check, ChevronDown, Circle, CircleCheck, ClipboardList, House, Pencil, Plus, Star, Undo2, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeftRight, Check, ChevronDown, Circle, CircleCheck, ClipboardList, House, Pencil, Plus, Star, Trash2, Undo2, X } from 'lucide-react';
 import { api, jsonOptions } from '../lib/api';
 import { useSession } from './Session';
 import { snapshot } from '../lib/snapshots';
-import { commit, localHomes, queuePurchases, type Home, type Item } from '../lib/outbox';
+import { commit, localHomes, removePurchase, queuePurchases, type Home, type Item } from '../lib/outbox';
 import { listError, purchaseTime, splitShoppingList } from '../lib/shopping';
 import { useShoppingEvents } from '../lib/useShoppingEvents';
 import { Dialog } from './Dialog';
@@ -12,7 +12,8 @@ import './shopping.css';
 
 type Props = { familyId: number; userId: number; timezone?: string };
 type Category = { id: number; name: string };
-type Change = { path: string; method: 'PUT' | 'POST'; data?: object }
+type Change = { remove: Item; home: number }
+  | { path: string; method: 'PUT' | 'POST'; data?: object }
   | { home: number; item?: Item; input: Pick<Item, 'title' | 'categoryId' | 'planned' | 'boughtAt'> };
 
 export function homesQuery(user: number, family?: number, all = false) {
@@ -34,6 +35,7 @@ function useHomes({ familyId, userId, timezone }: Props) {
   const change = useMutation({
     networkMode: 'always',
     mutationFn: async (action: Change) => {
+      if ('remove' in action) return removePurchase(userId, familyId, action.home, action.remove);
       if ('home' in action) {
         const { item, home, input } = action;
         return commit(client, userId, {
@@ -42,7 +44,8 @@ function useHomes({ familyId, userId, timezone }: Props) {
         }, offline);
       }
       const { method, path, data } = action;
-      await api(base + path, data ? jsonOptions(method, data) : { method });
+      await api(base + path, { ...(data ? jsonOptions(method, data) : { method }),
+        headers: { 'X-Scheduler-User': String(userId) } });
       await client.invalidateQueries({ queryKey: ['homes', userId, familyId] });
     },
   });
@@ -201,6 +204,12 @@ function HomeList({ home, selected, lists, change, history, family, timezone, la
   const field = useRef<HTMLInputElement>(null);
   const [title, setTitle] = useState('');
   const reset = () => { setEditing(undefined); setTitle(''); };
+  const remove = (item: Item) => change.mutate({ home: home.id, remove: item }, { onSuccess: editing ? reset : undefined });
+  const [confirmClear, setConfirmClear] = useState(false);
+  useEffect(() => { if (!bought.length) setConfirmClear(false); }, [bought.length]);
+  const waiting = changes.some(op => op.kind === 'homes' && op.family === family && op.home === home.id &&
+    (op.input?.boughtAt || op.base?.boughtAt || (!op.input && !op.removal)));
+  const cannotClear = offline || waiting || change.isPending;
   const submit = () => {
     if (!title.trim() || change.isPending || (editing && syncing(editing))) return;
     change.mutate({ home: home.id, item: editing, input: { title: title.trim(), ...destination(selected) } }, { onSuccess: reset });
@@ -225,9 +234,12 @@ function HomeList({ home, selected, lists, change, history, family, timezone, la
       </button>
       {editing && <button type="button" className="icon-button" title="Отмена" onClick={reset}><X/></button>}
     </form>
+    {editing && <button className="text-button shop-danger" disabled={change.isPending || syncing(editing)}
+      onClick={() => remove(editing)}><Trash2 size={17}/>Удалить позицию</button>}
     {items.map(item => {
       const move = lists.length > 2 ? 'Перенести' : planned ? 'В ближайшие' : 'В запланированные';
-      return <div className="shop-row" key={item.id}>
+      return <ActiveRow key={item.id} title={item.title} disabled={change.isPending || syncing(item) || !!editing}
+        remove={() => remove(item)}>
         <button className="icon-button buy" disabled={change.isPending || syncing(item) || !!editing} aria-label={'Куплено ' + item.title} title="Отметить купленным"
           onClick={() => toggle(item)}><Circle size={23}/></button>
         <span>{item.title}<small>{item.author}{syncing(item) && ' · Синхронизация…'}</small></span>
@@ -235,7 +247,7 @@ function HomeList({ home, selected, lists, change, history, family, timezone, la
           onClick={() => { setEditing(item); setTitle(item.title); field.current?.focus(); }}><Pencil size={17}/></button>
         <button className="icon-button" title={move + ' · ' + item.title} disabled={change.isPending || syncing(item) || !!editing}
           onClick={() => { if (lists.length > 2) { change.reset(); setMoving(item); } else transfer(item, planned ? immediate : later); }}><ArrowLeftRight size={19}/></button>
-      </div>;
+      </ActiveRow>;
     })}
     {moving && <Dialog title="Перенести покупку" onClose={() => setMoving(undefined)}>
       <div className="entry-form">
@@ -267,11 +279,52 @@ function HomeList({ home, selected, lists, change, history, family, timezone, la
           <button className="text-button" disabled={offline || history.loading} onClick={history.load}>
             {offline ? 'Ранние покупки доступны с интернетом' : 'Загрузить всю историю'}
           </button>}
+        <div className="history-tools">
+          <small>{offline ? 'Очистка доступна с интернетом' : waiting ? 'Дождитесь синхронизации покупок' : 'Храним покупки 90 дней'}</small>
+          <button className="text-button shop-danger" disabled={cannotClear}
+            onClick={() => { change.reset(); setConfirmClear(true); }}><Trash2 size={16}/>Очистить историю</button>
+        </div>
       </>}
+      {confirmClear && <Dialog title="Очистить историю?" onClose={() => setConfirmClear(false)}>
+        <div className="entry-form">
+          <strong>{home.name} · {lists.find(list => list.id === selected)?.name}</strong>
+          <span>Все купленные товары из этого списка исчезнут у всей семьи, включая те, что ещё не загружены. Отменить очистку нельзя.</span>
+          <span>Товары, которые ещё нужно купить, останутся в списке.</span>
+          {(offline || waiting) && <small>Для очистки подключитесь к сети и дождитесь синхронизации.</small>}
+          {change.error && <p className="form-error" role="alert">{change.error.message}</p>}
+          <button className="secondary-button" disabled={change.isPending} onClick={() => setConfirmClear(false)}>Отмена</button>
+          <button className="danger-button" disabled={cannotClear} onClick={() => {
+            change.mutate({ method: 'POST', path: '/' + home.id + '/history/clear', data: destination(selected) },
+              { onSuccess: () => { setConfirmClear(false); setVisible(5); setLast(undefined); } });
+          }}>Удалить историю списка</button>
+        </div>
+      </Dialog>}
     </div>}
     {paste !== undefined && <PasteList family={family} home={home} list={lists.find(c => c.id === selected)!}
       initial={paste} close={() => setPaste(undefined)} />}
   </section>;
+}
+
+function ActiveRow({ title, disabled, remove, children }: {
+  title: string; disabled: boolean; remove: () => void; children: ReactNode;
+}) {
+  const start = useRef<{ clientX: number; clientY: number } | null>(null);
+  const [revealed, setRevealed] = useState(false);
+  return <div className="shop-row active-row" data-revealed={revealed}
+    onTouchStart={event => { start.current = event.touches.length === 1 ? event.touches[0] : null; }}
+    onTouchCancel={() => { start.current = null; }}
+    onTouchEnd={event => {
+      const first = start.current;
+      start.current = null;
+      if (!first || disabled) return;
+      const end = event.changedTouches[0];
+      const dx = end.clientX - first.clientX;
+      if (Math.abs(dx) >= 44 && Math.abs(dx) > 2 * Math.abs(end.clientY - first.clientY)) setRevealed(dx < 0);
+    }}>
+    {children}
+    <button className="icon-button row-delete" aria-label={'Удалить ' + title} title={'Удалить ' + title}
+      disabled={disabled} onClick={remove}><Trash2 size={18}/></button>
+  </div>;
 }
 
 function PasteList({ family, home, list, initial, close }: {

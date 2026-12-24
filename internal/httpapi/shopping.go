@@ -132,6 +132,10 @@ func (s *Server) purchase(w http.ResponseWriter, r *http.Request, u auth.User) {
 		return
 	}
 	err := s.store.ChangePurchase(r.Context(), family, home, u.ID, store.Purchase{ID: item, CategoryID: input.CategoryID, Title: input.Title, Planned: input.Planned, Version: input.Version, BoughtAt: input.BoughtAt}, remove)
+	if errors.Is(err, store.ErrPurchaseExpired) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	// A concurrent move can also remove the original category. The store
 	// checks destination before version, so inspect an accessible item
 	// before treating the operation as a missing destination.
@@ -204,4 +208,54 @@ func (s *Server) shoppingCategory(w http.ResponseWriter, r *http.Request, u auth
 		return
 	}
 	writeJSON(w, 200, c)
+}
+
+func (s *Server) discardPurchase(w http.ResponseWriter, r *http.Request, u auth.User) {
+	family, ok := s.familyAccess(w, r, u)
+	if !ok {
+		return
+	}
+	home, homeOK := pathID(r, "homeID")
+	item, itemOK := pathID(r, "itemID")
+	version, versionOK := pathID(r, "version")
+	if !homeOK || !itemOK || !versionOK {
+		writeError(w, 400, "Проверьте дом, покупку и её версию")
+		return
+	}
+	err := s.store.DiscardPurchase(r.Context(), family, home, u.ID, item, version)
+	if errors.Is(err, calendar.ErrConflict) {
+		writeError(w, 409, "Позицию уже изменили или удалили")
+		return
+	}
+	if err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) clearPurchaseHistory(w http.ResponseWriter, r *http.Request, u auth.User) {
+	family, ok := s.familyAccess(w, r, u)
+	if !ok {
+		return
+	}
+	home, ok := pathID(r, "homeID")
+	// Missing fields must never implicitly select the default list.
+	var input struct {
+		Planned    *bool
+		CategoryID *int64
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if !ok || input.Planned == nil || input.CategoryID == nil || *input.CategoryID < 0 || (*input.CategoryID > 0 && *input.Planned) {
+		writeError(w, 400, "Выберите дом и один список покупок")
+		return
+	}
+	dest := store.ShoppingDraft{HomeID: home, Planned: *input.Planned, CategoryID: *input.CategoryID}
+	if err := s.store.ClearPurchaseHistory(r.Context(), family, dest); err != nil {
+		s.serviceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
