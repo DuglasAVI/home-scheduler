@@ -12,6 +12,7 @@ import (
 
 	"github.com/DuglasAVI/home-scheduler/internal/ai"
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+	"github.com/DuglasAVI/home-scheduler/internal/scheduletext"
 	"github.com/DuglasAVI/home-scheduler/internal/store"
 )
 
@@ -20,7 +21,7 @@ const changeDay = `(сегодня|завтра|послезавтра|поне�
 
 var (
 	changeField  = regexp.MustCompile(`(?i)[\s,;]+(новое название|новое описание|новый текст|новая заметка|описание)[\s:—-]+(.+)$`)
-	changeClock  = regexp.MustCompile(`(?i)[\s,;]+(?:новое время[\s:—-]+(?:в\s+)?|(?:в|на)\s+)(\d{1,2}:\d{2})$`)
+	changeClock  = regexp.MustCompile(`(?i)[\s,;]+(?:новое время[\s:—-]+(?:в\s+)?|(?:в|на)\s+)(\d{1,2}[:. -]\d{2})$`)
 	changeTarget = regexp.MustCompile(`(?i)[\s,;]+(?:на|новая дата:?)\s+` + changeDay + `$`)
 	changeSource = regexp.MustCompile(`(?i)[\s,;]+(?:(?:с|со|за|в|во)\s+)?` + changeDay + `$`)
 	changeWords  = regexp.MustCompile(`[\p{L}\p{N}]+`)
@@ -28,28 +29,6 @@ var (
 
 type changeRequest struct {
 	query, from, to, clock, title, notes string
-}
-
-func parseDay(value string, now time.Time) string {
-	switch strings.ToLower(value) {
-	case "сегодня":
-		return now.Format(time.DateOnly)
-	case "завтра":
-		return now.AddDate(0, 0, 1).Format(time.DateOnly)
-	case "послезавтра":
-		return now.AddDate(0, 0, 2).Format(time.DateOnly)
-	}
-	for i, day := range []string{"воскресенье", "понедельник", "вторник", "среду", "четверг", "пятницу", "субботу"} {
-		if strings.EqualFold(value, day) {
-			return now.AddDate(0, 0, (7+i-int(now.Weekday()))%7).Format(time.DateOnly)
-		}
-	}
-	for _, format := range []string{"02.01.2006", time.DateOnly} {
-		if d, err := time.Parse(format, value); err == nil && d.Year() > 0 {
-			return d.Format(time.DateOnly)
-		}
-	}
-	return ""
 }
 
 // Parse replacements before dates: "новое описание: завтра в 17:00" is literal text.
@@ -71,22 +50,28 @@ func parseChange(text string, now time.Time) (changeRequest, bool) {
 	}
 	body = strings.TrimRight(body, " .,;!?")
 	if m := changeClock.FindStringSubmatch(body); m != nil {
-		clock, err := time.Parse("15:04", m[1])
-		if err != nil {
+		// "на 13.12" may be a date. Only accept that preposition with
+		// a colon. "в" and "новое время" explicitly identify a clock.
+		prefix := strings.Fields(strings.TrimSuffix(strings.ToLower(m[0]), m[1]))
+		if len(prefix) > 0 && prefix[len(prefix)-1] == "на" && !strings.Contains(m[1], ":") {
 			return c, false
 		}
-		c.clock = clock.Format("15:04")
+		clock, ok := scheduletext.Clock(m[1])
+		if !ok {
+			return c, false
+		}
+		c.clock = clock
 		body = strings.TrimSuffix(body, m[0])
 	}
 	if m := changeTarget.FindStringSubmatch(body); m != nil {
-		c.to = parseDay(m[1], now)
+		c.to = scheduletext.Day(m[1], now)
 		if c.to == "" {
 			return c, false
 		}
 		body = strings.TrimSuffix(body, m[0])
 	}
 	if m := changeSource.FindStringSubmatch(body); m != nil {
-		c.from = parseDay(m[1], now)
+		c.from = scheduletext.Day(m[1], now)
 		if c.from == "" {
 			return c, false
 		}
@@ -220,7 +205,7 @@ func (w *Worker) resolveEdit(ctx context.Context, r request, edit ai.Edit) plan 
 	if len(changeWords.FindAllString(c.query, -1)) == 0 || (c.to == "" && c.clock == "" && c.title == "" && c.notes == "") {
 		return clarify(changeHelp)
 	}
-	if (c.from != "" && parseDay(c.from, now) != c.from) || (c.to != "" && parseDay(c.to, now) != c.to) {
+	if (c.from != "" && scheduletext.Day(c.from, now) != c.from) || (c.to != "" && scheduletext.Day(c.to, now) != c.to) {
 		return clarify(changeHelp)
 	}
 	if strings.HasPrefix(c.query, "#") && !explicitNumber(r.text, c.query) {

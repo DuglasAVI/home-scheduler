@@ -169,16 +169,18 @@ func (w *Worker) sendPreview(ctx context.Context, m *Message, r store.Reply) err
 
 func preview(in calendar.EntryInput, l store.DictationLink, name string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "📅 %s", in.Title)
+	fmt.Fprintf(&b, "Правильно понял?\n\n📅 %s", in.Title)
 	if in.Notes != "" {
 		fmt.Fprintf(&b, "\n📝 Заметки: %s", in.Notes)
 	}
-	fmt.Fprintf(&b, "\n\nСемья: %s\nКалендарь: %s\n%s", l.Family, name, in.EntryDate)
+	day, _ := time.Parse(time.DateOnly, in.EntryDate)
+	fmt.Fprintf(&b, "\n\nСемья: %s\nКалендарь: %s\n%s, %s", l.Family, name, weekdays[day.Weekday()], day.Format("02.01.2006"))
 	if in.EndDate != in.EntryDate {
-		fmt.Fprintf(&b, " — %s", in.EndDate)
+		end, _ := time.Parse(time.DateOnly, in.EndDate)
+		fmt.Fprintf(&b, " — %s", end.Format("02.01.2006"))
 	}
 	if in.StartTime != "" {
-		fmt.Fprintf(&b, "\n🕒 Время: %s", in.StartTime)
+		fmt.Fprintf(&b, " в %s", in.StartTime)
 	} else {
 		b.WriteString(" · весь день")
 	}

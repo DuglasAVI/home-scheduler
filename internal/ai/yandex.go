@@ -136,8 +136,19 @@ func parse(raw string, calendars []calendar.MemberCalendar, allowPersonal bool, 
 	if p.Unclear {
 		return in, fmt.Errorf("%w: model declined", ErrUnclear)
 	}
-	if strings.ContainsFunc(p.Title, unicode.IsControl) || len([]rune(p.Notes)) > 600 {
-		return in, fmt.Errorf("%w: invalid title or notes", ErrUnclear)
+	if err := normalizeClock(&p.StartTime); err != nil {
+		return in, err
+	}
+	if day, err := time.Parse(time.DateOnly, p.EntryDate); err != nil || day.Year() < 1 {
+		return in, BadDate
+	}
+	if p.EndDate != "" {
+		if _, err := time.Parse(time.DateOnly, p.EndDate); err != nil || p.EndDate < p.EntryDate {
+			return in, BadDate
+		}
+	}
+	if strings.TrimSpace(p.Title) == "" || len([]rune(p.Title)) > 160 || strings.ContainsFunc(p.Title, unicode.IsControl) || len([]rune(p.Notes)) > 600 {
+		return in, BadTitle
 	}
 	in = calendar.EntryInput{Title: p.Title, Notes: p.Notes, EntryDate: p.EntryDate, EndDate: p.EndDate, StartTime: p.StartTime, Schedule: p.Schedule}
 	target := strings.TrimSpace(p.Calendar)
@@ -158,7 +169,7 @@ func parse(raw string, calendars []calendar.MemberCalendar, allowPersonal bool, 
 		}
 	}
 	if calendar.ValidateEntry(&in) != nil || (in.Repeat != "weekly" && len(in.Weekdays) > 0) || (in.Until != "" && (in.Repeat == "" || in.Repeat == "none")) {
-		return in, fmt.Errorf("%w: invalid entry or schedule", ErrUnclear)
+		return in, BadSchedule
 	}
 	return in, nil
 }
@@ -187,10 +198,10 @@ func (c Client) Parse(ctx context.Context, text string, now time.Time, calendars
 	return result.Entry, cost, err
 }
 
-func (c Client) complete(ctx context.Context, data []byte) (string, int64, error) {
+func (c Client) complete(ctx context.Context, data []byte, correction Problem) (string, int64, error) {
 	body, _ := json.Marshal(map[string]any{
 		"model":       "gpt://" + c.Folder + "/aliceai-llm-flash",
-		"messages":    []map[string]string{{"role": "system", "content": intentInstruction + instruction}, {"role": "user", "content": string(data)}},
+		"messages":    []map[string]string{{"role": "system", "content": intentInstruction + instruction + correction.feedback()}, {"role": "user", "content": string(data)}},
 		"temperature": 0, "max_tokens": 800, "stream": false,
 	})
 	var response struct {
@@ -203,12 +214,12 @@ func (c Client) complete(ctx context.Context, data []byte) (string, int64, error
 	if err := c.post(ctx, "https://ai.api.cloud.yandex.net/v1/chat/completions", "application/json", body, &response); err != nil {
 		return "", 0, err
 	}
-	if len(response.Choices) == 0 {
-		return "", 0, ErrFormat
-	}
 	cost := int64(-1)
 	if response.Usage.Input > 0 && response.Usage.Output > 0 {
 		cost = response.Usage.Input*100 + response.Usage.Output*200
+	}
+	if len(response.Choices) == 0 {
+		return "", cost, ErrFormat
 	}
 	return response.Choices[0].Message.Content, cost, nil
 }

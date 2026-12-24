@@ -35,6 +35,21 @@ var (
 	bookingDay       = regexp.MustCompile(`(?i)` + separator + `(?:на|во?)\s+((?:` + weekdayName + `)(?:\s+(?:следующей|этой) недели)?(?:\s+в\s+\d{1,2}(?::\d{2})?(?:\s+(?:утра|вечера|дня))?)?)[\s,.!?]*$`)
 )
 
+// CreationBody strips only explicit creation instructions. An instruction
+// to set a reminder needs its own scheduling semantics.
+func CreationBody(text string) string {
+	prefix := createPrefix.FindString(text)
+	if strings.Contains(strings.ToLower(prefix), "напомин") {
+		return text
+	}
+	return text[len(prefix):]
+}
+
+// QuestionBody excludes literal note contents from suggested dates and times.
+func QuestionBody(text string) string {
+	return CreationBody(notesMarker.Split(text, 2)[0])
+}
+
 // HasCalendarCommand lets the bot recognize explicit dictation instructions
 // before interpreting commas or newlines as list separators.
 func HasCalendarCommand(text string) bool {
@@ -130,6 +145,19 @@ func splitDictation(text string, now time.Time) (dictation, error) {
 		d.minutes = &n
 	}
 	return d, nil
+}
+
+func (d dictation) reminderTooEarly() bool {
+	return d.minutes != nil && *d.minutes > calendar.MaxReminderMinutes
+}
+
+// ReminderTooEarly checks explicit offsets locally before reserving AI for text.
+func ReminderTooEarly(text string, now time.Time) bool {
+	if !reminderMarker.MatchString(text) {
+		return false
+	}
+	d, err := splitDictation(text, now)
+	return err == nil && d.reminderTooEarly()
 }
 
 func (d dictation) apply(in *calendar.EntryInput) error {

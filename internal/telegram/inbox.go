@@ -187,6 +187,10 @@ func (w *Worker) prepare(ctx context.Context, m *Message, l store.DictationLink,
 		var intent ai.Intent
 		intent, route = classify(r, rules)
 		p = w.resolve(ctx, r, intent)
+		if p.ambiguous && ai.ReminderTooEarly(r.text, r.now) {
+			route = string(ai.ReminderLimit)
+			p = question(r, ai.ReminderLimit)
+		}
 	}
 	if p.reply.Text == unavailable {
 		return p, false
@@ -236,6 +240,7 @@ func (w *Worker) interpret(ctx context.Context, m *Message, r request, fallback 
 	}
 	switch {
 	case errors.Is(err, store.ErrLimit):
+		w.log.Info("Telegram interpretation", "reason", "quota")
 		return answer("Достигнут лимит ИИ. Попробуйте позже или создайте запись на сайте.")
 	case errors.Is(err, store.ErrDuplicate):
 		return plan{}
@@ -249,28 +254,13 @@ func (w *Worker) interpret(ctx context.Context, m *Message, r request, fallback 
 		}
 		r.text, err = a.ai.Transcribe(ctx, b)
 		if errors.Is(err, ai.ErrUnclear) {
-			return answer(unclear)
+			w.log.Info("Telegram interpretation", "reason", "speech_empty")
+			return answer("Не расслышал сообщение. Повторите голосом или напишите текстом.")
 		}
 		if err != nil {
+			w.log.Info("Telegram interpretation", "reason", "speech_error")
 			return answer("Не удалось распознать речь. Попробуйте текстом.")
 		}
 	}
-	intent, cost, err := a.ai.Interpret(ctx, r.text, r.now, r.calendars)
-	if cost > 0 {
-		cost += int64((seconds+14)/15) * 162600
-		if a.db.ChargeAI(ctx, tg, msg, cost) != nil {
-			w.log.Warn("AI usage adjustment failed")
-		}
-	}
-	switch {
-	case errors.Is(err, ai.ErrFormat):
-		return answer("Сервис вернул некорректный формат ответа. Ничего не сохранено.")
-	case errors.Is(err, ai.ErrCalendar):
-		return answer("Уточните название календаря. Ничего не сохранено.")
-	case errors.Is(err, ai.ErrUnclear):
-		return fallback
-	case err != nil:
-		return answer("Сервис разбора недоступен. Попробуйте позже.")
-	}
-	return w.resolve(ctx, r, intent)
+	return w.modelPlan(ctx, r, fallback, tg, msg, m.ID, seconds)
 }

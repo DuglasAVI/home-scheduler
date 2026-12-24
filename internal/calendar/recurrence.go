@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+const MaxReminderMinutes = 7 * 24 * 60
+
 // Weekdays use ISO numbering (Monday = 1). Nil means reminders are disabled.
 type Schedule struct {
 	Repeat        string `json:"repeat"`
@@ -16,7 +18,7 @@ type Schedule struct {
 
 func (s Schedule) JSON() []byte { b, _ := json.Marshal(s); return b }
 func (s Schedule) valid(start, end string) bool {
-	if s.RemindMinutes != nil && (*s.RemindMinutes < 0 || *s.RemindMinutes > 10080) {
+	if s.RemindMinutes != nil && (*s.RemindMinutes < 0 || *s.RemindMinutes > MaxReminderMinutes) {
 		return false
 	}
 	if s.Until != "" {

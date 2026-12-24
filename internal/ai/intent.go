@@ -85,6 +85,9 @@ func decodeIntent(raw string, calendars []calendar.MemberCalendar, allow bool, n
 	if dec.Decode(target) != nil || dec.Decode(new(any)) != io.EOF {
 		return Intent{}, ErrFormat
 	}
+	if err := validateAction(&result); err != nil {
+		return Intent{}, err
+	}
 	return result, nil
 }
 
@@ -117,20 +120,40 @@ func intentRequest(text string, now time.Time, calendars []calendar.MemberCalend
 // Interpret always invokes the language model, including after SpeechKit.
 // The cost is in millionths of a rouble. Unknown usage keeps the reservation.
 func (c Client) Interpret(ctx context.Context, text string, now time.Time, calendars []calendar.MemberCalendar) (Intent, int64, error) {
+	return c.interpret(ctx, text, now, calendars, "")
+}
+
+// Correct performs one separately budgeted request. The caller must reserve
+// the second attempt first. Never send the rejected response back as instructions.
+func (c Client) Correct(ctx context.Context, text string, now time.Time, calendars []calendar.MemberCalendar, reason Problem) (Intent, int64, error) {
+	if !reason.Repairable() {
+		return Intent{}, 0, ErrUnclear
+	}
+	return c.interpret(ctx, text, now, calendars, reason)
+}
+
+func (c Client) interpret(ctx context.Context, text string, now time.Time, calendars []calendar.MemberCalendar, reason Problem) (Intent, int64, error) {
 	d, data, allow, named := intentRequest(text, now, calendars)
 	if len(data) > 12000 {
 		return Intent{}, 0, ErrUnclear
 	}
-	raw, cost, err := c.complete(ctx, data)
+	raw, cost, err := c.complete(ctx, data, reason)
 	if err != nil {
 		return Intent{}, cost, err
 	}
+	// Spoken requests always reach the model. A local offset overrides
+	// the result, so no response can repair a reminder outside the limit.
+	if d.reminderTooEarly() {
+		return Intent{}, cost, ReminderLimit
+	}
 	result, err := decodeIntent(raw, calendars, allow, named)
 	if err == nil && result.Kind == "calendar" {
-		err = d.apply(&result.Entry)
+		if d.apply(&result.Entry) != nil {
+			err = BadSchedule
+		}
 	}
 	if err == nil && result.Kind != "calendar" && createPrefix.MatchString(text) {
-		err = ErrUnclear
+		err = WrongAction
 	}
 	return result, cost, err
 }

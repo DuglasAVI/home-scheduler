@@ -7,6 +7,7 @@ import (
 
 	"github.com/DuglasAVI/home-scheduler/internal/ai"
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+	"github.com/DuglasAVI/home-scheduler/internal/scheduletext"
 	"github.com/DuglasAVI/home-scheduler/internal/store"
 )
 
@@ -113,41 +114,49 @@ func bookingRule(r request) (ai.Intent, bool) {
 	return ai.Intent{Kind: "calendar", Entry: in}, ok
 }
 
-// The short form is intentionally narrow. Never drop qualifiers, a second
-// date, a reminder or a calendar name into a literal title.
+// Local scheduling only handles a single task. Named calendars, notes,
+// recurrence and compound commands require the full interpreter.
 func datedRule(r request) (ai.Intent, bool) {
-	words := strings.Fields(r.text)
-	if len(words) < 3 {
+	if strings.ContainsAny(r.text, "\r\n;") || changeCommand.MatchString(r.text) || buyCommand.MatchString(r.text) {
 		return ai.Intent{}, false
 	}
-	date := parseDay(strings.TrimRight(words[0], ","), r.now)
-	if date == "" {
+	parts := scheduletext.Extract(ai.CreationBody(r.text), r.now)
+	if !parts.Complete() || complexTitle(parts.Title) {
 		return ai.Intent{}, false
 	}
-	words = words[1:]
-	if strings.EqualFold(words[0], "в") {
-		words = words[1:]
-	}
-	if len(words) < 2 {
+	in := calendar.EntryInput{Title: parts.Title, EntryDate: parts.Date, StartTime: parts.Time}
+	if calendar.ValidateEntry(&in) != nil {
 		return ai.Intent{}, false
 	}
-	clock, err := time.Parse("15:04", strings.TrimRight(words[0], ","))
-	if err != nil {
-		return ai.Intent{}, false
+	return ai.Intent{Kind: "calendar", Entry: in}, true
+}
+
+func cancellation(title string) bool {
+	for _, w := range strings.Fields(strings.ToLower(title)) {
+		switch strings.Trim(w, ".,!?") {
+		case "пожалуйста":
+			continue
+		case "отмени", "отмените", "отменить", "удали", "удалите", "удалить", "убери", "уберите", "убрать":
+			return true
+		default:
+			return false
+		}
 	}
-	title := strings.Join(words[1:], " ")
-	check := title
-	if first, rest, ok := strings.Cut(title, " "); ok && strings.EqualFold(first, "встреча") {
-		check = rest
+	return false
+}
+
+func complexTitle(title string) bool {
+	if cancellation(title) || strings.ContainsAny(title, ",;:") || containsCommand(title) || hourHint.MatchString(title) {
+		return true
 	}
-	if strings.EqualFold(title, "встреча") {
-		check = ""
+	for _, word := range strings.Fields(strings.ToLower(title)) {
+		switch strings.Trim(word, ".,!?") {
+		case "calendar", "затем", "потом", "и":
+			return true
+		}
 	}
-	if strings.ContainsAny(title, ",;:") || strings.ContainsAny(r.text, "\r\n") || calendarHint.MatchString(check) || hourHint.MatchString(title) || containsCommand(title) {
-		return ai.Intent{}, false
-	}
-	in := calendar.EntryInput{Title: title, EntryDate: date, StartTime: clock.Format("15:04")}
-	return ai.Intent{Kind: "calendar", Entry: in}, calendar.ValidateEntry(&in) == nil
+	check := strings.TrimPrefix(strings.ToLower(title), "встреча ")
+	return (check != "встреча" && calendarHint.MatchString(check)) || strings.HasSuffix(check, " в")
 }
 
 func (w *Worker) resolve(ctx context.Context, r request, i ai.Intent) plan {
