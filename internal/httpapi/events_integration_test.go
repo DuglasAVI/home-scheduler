@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	scheduler "github.com/DuglasAVI/home-scheduler"
 	"github.com/DuglasAVI/home-scheduler/internal/auth"
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
 	"github.com/DuglasAVI/home-scheduler/internal/store"
@@ -136,4 +137,96 @@ func TestStreamPurchases(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait("")
+}
+
+func TestFamilyStream(t *testing.T) {
+	db, _ := testdb.New(t)
+	server := httptest.NewServer(New(auth.NewService(db), calendar.NewService(db), db, nil, false))
+	defer server.Close()
+	a, b := newTestClient(t, server.URL), newTestClient(t, server.URL)
+	u := registerUser(t, db, a, "FamilyStreamA")
+	v := registerUser(t, db, b, "FamilyStreamB")
+	f := createFamily(t, a, "Together")
+	foreign := createFamily(t, b, "Other")
+	base := "/api/families/" + id(f.ID) + "/events?user="
+	b.call("GET", base+id(v.ID), nil, nil, 404)
+	a.call("GET", base+id(v.ID), nil, nil, 204)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", server.URL+base+id(u.ID), nil)
+	res, err := a.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.Header.Get("Content-Type") != "text/event-stream" || res.Header.Get("X-Accel-Buffering") != "no" {
+		t.Fatal(res.Header)
+	}
+	signals := make(chan string, 16)
+	go func() {
+		defer close(signals)
+		scan := bufio.NewScanner(res.Body)
+		for scan.Scan() {
+			if strings.HasPrefix(scan.Text(), "data:") {
+				signals <- scan.Text()
+			}
+		}
+	}()
+	wait := func(expected string) {
+		t.Helper()
+		select {
+		case msg := <-signals:
+			if msg != expected {
+				t.Fatalf("got %q, want %q", msg, expected)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no event", expected)
+		}
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.DB().ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait("data: all")
+	exec("UPDATE families SET name='Not visible' WHERE id=$1", foreign.ID)
+	exec("BEGIN; UPDATE families SET name='Rolled back'; ROLLBACK")
+	exec("INSERT INTO entries(family_id,title,entry_date,end_date,created_by,updated_by) VALUES($1,'Private',current_date,current_date,$2,$2)", f.ID, u.ID)
+	wait("data: entries")
+	exec("UPDATE entries SET deleted_at=now() WHERE family_id=$1", f.ID)
+	wait("data: entries")
+	exec("INSERT INTO member_calendars(family_id,owner_id,name) VALUES($1,$2,'Private')", f.ID, u.ID)
+	wait("data: calendars")
+	exec("UPDATE families SET name='Renamed' WHERE id=$1", f.ID)
+	wait("data: family")
+	exec("UPDATE homes SET name='Test' WHERE family_id=$1", f.ID)
+	wait("data: shopping")
+	exec("UPDATE family_members SET removed=true WHERE family_id=$1 AND user_id=$2", f.ID, u.ID)
+	wait("")
+}
+
+func TestFamilyEventsRollback(t *testing.T) {
+	db, _ := testdb.New(t)
+	tx, err := db.DB().Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, direction := range []string{"down", "up"} {
+		migration, err := scheduler.Migrations.ReadFile("migrations/000014_family_events." + direction + ".sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(string(migration)); err != nil {
+			t.Fatal(err)
+		}
+		var old, added int
+		if err = tx.QueryRow(`SELECT count(*) FILTER(WHERE tgfoid=to_regproc('notify_shopping')),count(*) FILTER(WHERE tgfoid=to_regproc('notify_family_change')) FROM pg_trigger`).Scan(&old, &added); err != nil {
+			t.Fatal(err)
+		}
+		if old != 3 || (direction == "down" && added != 0) || (direction == "up" && added != 4) {
+			t.Fatal(direction, old, added)
+		}
+	}
 }

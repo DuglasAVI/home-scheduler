@@ -45,7 +45,9 @@ export function snapshot<T>(key: readonly unknown[], url: string) {
     queryKey: key,
     initialData: () => read<T>(name),
     initialDataUpdatedAt: 0,
-    refetchIntervalInBackground: true,
+    // The family stream handles visibility and the session handles reconnects.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
       const result = await api<T>(url, { signal, headers: { 'X-Scheduler-User': String(user) } });

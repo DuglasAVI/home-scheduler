@@ -6,7 +6,6 @@ import { useSession } from './Session';
 import { snapshot } from '../lib/snapshots';
 import { commit, localHomes, removePurchase, queuePurchases, type Home, type Item } from '../lib/outbox';
 import { listError, purchaseTime, splitShoppingList } from '../lib/shopping';
-import { useShoppingEvents } from '../lib/useShoppingEvents';
 import { Dialog } from './Dialog';
 import './shopping.css';
 
@@ -28,7 +27,7 @@ function useHomes({ familyId, userId, timezone }: Props) {
   const [all, setAll] = useState(false);
   const query = useQuery({
     ...homesQuery(userId, familyId, all),
-    refetchInterval: 10000, refetchOnMount: 'always',
+    refetchOnMount: 'always',
   });
   const { refetch } = query;
   useEffect(() => { if (all) void refetch(); }, [all, refetch]);
@@ -111,7 +110,6 @@ const destination = (id: number) => ({ planned: id === later, categoryId: Math.m
 export function Shopping(props: Props & { timezone: string }) {
   const { offline } = useSession();
   const { homes, categories, change, feedback, history } = useHomes(props);
-  useShoppingEvents(props.userId, props.familyId, offline);
   const client = useQueryClient();
   const [selected, setSelected] = useState(immediate);
   const [last, setLast] = useState<number>();

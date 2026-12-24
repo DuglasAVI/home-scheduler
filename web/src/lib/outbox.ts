@@ -14,6 +14,7 @@ export type Change = Target & (
   | { kind: 'homes'; home: number; input?: Purchase; shoppingV2?: boolean; base?: Item; current?: Item; timezone?: string; retryKey?: string }
 );
 export type Pending = Change & { owner: number; key: string; attempted: boolean; confirmedAt?: number; error?: string; order?: number;
+  failure?: { status: number; at: number; attempts: number };
   removal?: { deadline: number; previous?: Pending } };
 
 const prefix = (owner: number) => 'scheduler:outbox:' + owner + ':';
@@ -104,22 +105,33 @@ async function send(op: Pending, immediate: boolean) {
     });
   } catch (reason) {
     if (!(reason instanceof ApiError)) throw reason;
+    // Keep diagnostics on this device only. Never persist request headers,
+    // a response body or an exception trace with a retry.
+    const failure = { status: reason.status, at: Date.now(), attempts: (op.failure?.attempts ?? 0) + 1 };
+    const failed = { ...op, attempted: true, failure };
     if ([0, 401, 408, 429].includes(reason.status) || reason.status >= 500) {
+      // The attempted operation and its idempotency key are already durable.
+      // A full store must not make a queued create look like a failed save.
+      try {
+        if (localStorage.getItem(slot(op))) store(failed, false);
+      } catch {
+        window.dispatchEvent(new Event('scheduler:storage-full'));
+      }
       notify();
       return 'retry';
     }
-    if (reason.status === 409 && op.kind === 'homes' && op.input && reason.current?.id === op.id) {
-      store({ ...op, attempted: true, error: reason.message, current: reason.current });
+    if (reason.status === 409 && failed.kind === 'homes' && failed.input && reason.current?.id === failed.id) {
+      store({ ...failed, error: reason.message, current: reason.current });
       return 'conflict';
     }
     if (immediate) {
       discard(op);
       throw reason;
     }
-    store({ ...op, attempted: true, error: reason.message });
+    store({ ...failed, error: reason.message });
     return 'conflict';
   }
-  if (localStorage.getItem(slot(op))) store({ ...op, attempted: true, confirmedAt: Date.now() }, false);
+  if (localStorage.getItem(slot(op))) store({ ...op, attempted: true, failure: undefined, confirmedAt: Date.now() }, false);
   return 'sent';
 }
 
@@ -337,6 +349,6 @@ export function resolvePurchase(op: Pending, retry: boolean) {
     if (!input) return;
     // Replace the same storage slot atomically, but use a fresh HTTP key.
     store({ ...saved, base: saved.current, version: saved.current.version, current: undefined,
-      retryKey: crypto.randomUUID(), input, title: input.title, error: undefined, attempted: false });
+      retryKey: crypto.randomUUID(), input, title: input.title, error: undefined, failure: undefined, attempted: false });
   });
 }

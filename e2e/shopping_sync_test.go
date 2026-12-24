@@ -85,7 +85,66 @@ func TestShoppingTwoDevices(t *testing.T) {
 			t.Fatal("missed live update", err)
 		}
 	}
-	// Keep the receiving tab open. Polling is 10s and cannot satisfy this deadline.
+	// Swapping views retains the same stream. A hidden tab must catch up
+	// immediately, even when it missed every notification during the edit.
+	click(t, a, "Неделя", true)
+	click(t, b, "Неделя", true)
+	addCard := func(title string) {
+		t.Helper()
+		click(t, a, "Добавить", true)
+		fillLabel(t, a, "Название", title)
+		click(t, a, "Сохранить", true)
+		visible(t, a.Locator(".sticker:has-text('"+title+"')").First())
+	}
+	addCard("Семейный ужин")
+	fast(b, ".sticker:has-text('Семейный ужин')")
+	hide := func(hidden bool) {
+		t.Helper()
+		if _, err := b.Evaluate(`hidden=>{
+   Object.defineProperty(document,'hidden',{configurable:true,value:hidden})
+   document.dispatchEvent(new Event('visibilitychange'))
+  }`, hidden); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hide(true)
+	// Observe a full old poll cycle in a visible and a hidden tab. The
+	// live stream must remain healthy across at least one 20s heartbeat.
+	for _, p := range []playwright.Page{a, b} {
+		if _, err := p.Evaluate(`() => {
+			window.apiReads = []
+			// Let the previous write's coalesced hints and initial reads settle.
+			const start = performance.now() + 2000
+			const original = window.fetch
+			window.fetch = (url, opts) => {
+				if (String(url).startsWith('/api/') && (!opts?.method || opts.method === 'GET')) {
+					window.apiReads.push([Math.round(performance.now()-start), String(url).split('?')[0]])
+				}
+				return original(url, opts)
+			}
+		}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(34 * time.Second)
+	for i, p := range []playwright.Page{a, b} {
+		noReads, err := p.Evaluate(`() => window.apiReads.every(([ms])=>ms<0)`)
+		reads, _ := p.Evaluate(`()=>JSON.stringify(window.apiReads)`)
+		t.Log("GETs in milliseconds relative to idle window", i, reads)
+		if err != nil || noReads != true {
+			t.Fatal("unexpected idle GETs on device", i, err)
+		}
+	}
+	t.Log("no fetch reads in 32s on either device")
+	addCard("Прогулка")
+	if count, err := b.Locator(".sticker:has-text('Прогулка')").Count(); err != nil || count != 0 {
+		t.Fatal("hidden tab", count, err)
+	}
+	hide(false)
+	fast(b, ".sticker:has-text('Прогулка')")
+	click(t, a, "Покупки", true)
+	click(t, b, "Покупки", true)
+	// The fallback poll cannot satisfy this deadline.
 	start := time.Now()
 	fillLabel(t, a, "Название покупки", "Кефир")
 	click(t, a, "Добавить покупку", true)
@@ -99,6 +158,10 @@ func TestShoppingTwoDevices(t *testing.T) {
 	fast(b, ".shop-row:has-text('Кефир 3%')")
 	click(t, b, "Сохранить покупку", true)
 	visible(t, b.Locator(".purchase-conflict:has-text('Кефир 3%'):has-text('Кефир 1%')"))
+	if err := b.Locator(".purchase-conflict summary").Click(); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, b.Locator(".sync-details:has-text('HTTP 409'):has-text('версия')"))
 	screenshot(t, b, "shopping-conflict.png")
 	click(t, b, "Применить мою правку", true)
 	fast(a, ".shop-row:has-text('Кефир 1%')")

@@ -60,12 +60,19 @@ export function Session({ children }: { children: ReactNode }) {
       if (!active() && current.current !== null) void check.current();
     }
   }, [accept, client, offline]);
+  const retrySoon = offline || changes.some(op => !op.error);
   const check = useRef(sync);
   check.current = sync;
 
   useEffect(() => {
-    const retry = () => void check.current();
-    const visible = () => { if (!document.hidden) retry(); };
+    const timer = window.setInterval(() => {
+      if (!document.hidden && navigator.onLine) void check.current();
+    }, retrySoon ? 30_000 : 300_000);
+    return () => window.clearInterval(timer);
+  }, [retrySoon]);
+
+  useEffect(() => {
+    const retry = () => { if (!document.hidden) void check.current(); };
     const disconnected = () => setOffline(true);
     const full = () => setStorageError(true);
     const unauthorized = () => {
@@ -86,7 +93,9 @@ export function Session({ children }: { children: ReactNode }) {
         queue();
         if (!event.newValue) {
           clearTimeout(updateTimer);
-          updateTimer = window.setTimeout(() => void client.invalidateQueries({ type: 'active' }), 150);
+          updateTimer = window.setTimeout(() => {
+            if (!document.hidden) void client.invalidateQueries({ type: 'active' }, { cancelRefetch: false });
+          }, 150);
         }
       }
     };
@@ -97,13 +106,11 @@ export function Session({ children }: { children: ReactNode }) {
     window.addEventListener('offline', disconnected);
     window.addEventListener('online', retry);
     window.addEventListener('storage', storage);
-    document.addEventListener('visibilitychange', visible);
-    const timer = window.setInterval(retry, 30_000);
+    document.addEventListener('visibilitychange', retry);
     const saved = remembered();
     if (!navigator.onLine && saved) accept(saved, false);
-    retry();
+    void check.current();
     return () => {
-      clearInterval(timer);
       clearTimeout(updateTimer);
       window.removeEventListener('scheduler:unauthorized', unauthorized);
       window.removeEventListener('scheduler:queue', queue);
@@ -112,7 +119,7 @@ export function Session({ children }: { children: ReactNode }) {
       window.removeEventListener('offline', disconnected);
       window.removeEventListener('online', retry);
       window.removeEventListener('storage', storage);
-      document.removeEventListener('visibilitychange', visible);
+      document.removeEventListener('visibilitychange', retry);
     };
   }, [accept, client]);
 
@@ -139,10 +146,15 @@ export function Session({ children }: { children: ReactNode }) {
         {storageError && <span>Не хватает места для офлайн-копии</span>}
         <button className="text-button" onClick={sync}><RefreshCw size={15}/>Синхронизировать</button>
       </div>
+      {changes.filter(op => op.failure && !op.error).map(op => <details key={op.key}>
+        <summary>Ждёт повторной отправки · {op.title}</summary>
+        <SyncDetails op={op}/>
+      </details>)}
       {changes.filter(op => op.error).map(op => op.kind === 'homes' && op.current ?
         <PurchaseConflict key={op.key} op={op} sync={sync} offline={offline}/> : <details key={op.key}>
         <summary>Не отправлено · {op.title} · {op.error}</summary>
-        <p>Показана версия сервера. Скопируйте нужные данные и внесите изменения заново.</p>
+        <SyncDetails op={op}/>
+        <p>Скопируйте нужные данные перед удалением из очереди. При необходимости внесите изменения заново.</p>
         {op.kind === 'entries' && op.input && <p>{op.input.entryDate} {op.input.startTime} {op.input.notes}</p>}
         <button className="text-button" onClick={() => discard(op)}>Убрать из очереди</button>
       </details>)}
@@ -182,6 +194,26 @@ function RemovalNotices({ changes, sync }: { changes: Pending[]; sync: () => Pro
   </div>;
 }
 
+function SyncDetails({ op }: { op: Pending }) {
+  const { failure } = op;
+  if (!failure) return null; // Queued by an earlier PWA.
+  const action = op.kind === 'entries' ? !op.input ? 'Удаление карточки' : op.id < 0 ? 'Создание карточки' : 'Изменение карточки'
+    : op.removal ? 'Удаление покупки' : !op.input || op.input.boughtAt ? 'Отметка о покупке'
+    : op.base?.boughtAt ? 'Возврат покупки' : op.id < 0 ? 'Добавление покупки' : 'Изменение покупки';
+  const status = failure.status;
+  const message = status === 409 ? 'Конфликт версий. Изменение не применено.'
+    : status === 404 ? 'Запись или список больше недоступны.'
+    : status === 429 ? 'Слишком много запросов. Приложение повторит отправку автоматически.'
+    : !op.error ? 'Нет подтверждения от сервера. Приложение повторит отправку автоматически.'
+    : 'Сервер отклонил изменение.';
+  const current = op.kind === 'homes' && op.current;
+  return <div className="sync-details">
+    <strong>{message}</strong>
+    <div>{action}{op.id > 0 && ' · версия ' + op.version}{current && ' → ' + current.version}</div>
+    <small>{new Date(failure.at).toLocaleString('ru-RU')} · {status ? 'HTTP ' + status : 'Нет связи'} · Неудачных попыток {failure.attempts}</small>
+  </div>;
+}
+
 function PurchaseConflict({ op, sync, offline }: { op: Pending; sync: () => Promise<void>; offline: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -203,6 +235,7 @@ function PurchaseConflict({ op, sync, offline }: { op: Pending; sync: () => Prom
     {next ? <p>{input.boughtAt ? 'Вы отметили покупку до обновления списка.'
       : input.title !== op.base?.title ? 'Ваше название — ' + input.title : 'Вы изменили список для этой покупки.'}</p>
       : input.title !== current.title && <p>Ваш вариант — {input.title}</p>}
+    {op.failure && <details><summary>Подробности конфликта</summary><SyncDetails op={op}/></details>}
     <button className="text-button" disabled={busy} onClick={() => void apply(false)}>
       {next ? 'Оставить как есть' : 'Понятно'}
     </button>

@@ -13,7 +13,7 @@ var ErrNotFound = errors.New("not found")
 
 type Postgres struct {
 	db     *sql.DB
-	events shoppingEvents
+	events familyEvents
 }
 
 func Open(ctx context.Context, databaseURL string) (*Postgres, error) {
@@ -30,7 +30,7 @@ func Open(ctx context.Context, databaseURL string) (*Postgres, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Postgres{db: db, events: shoppingEvents{dsn: databaseURL}}, nil
+	return &Postgres{db: db, events: familyEvents{dsn: databaseURL}}, nil
 }
 
 func New(db *sql.DB) *Postgres {

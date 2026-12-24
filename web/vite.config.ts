@@ -3,6 +3,12 @@ import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  // Keep the framework cacheable across releases of the application.
+  build: {
+    rollupOptions: {
+      output: { manualChunks: { react: ['react', 'react-dom/client', '@tanstack/react-query'] } },
+    },
+  },
   plugins: [
     react(),
     VitePWA({

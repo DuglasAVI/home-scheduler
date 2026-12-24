@@ -5,6 +5,7 @@ import { addDays, differenceInCalendarDays, parseISO } from 'date-fns';
 import { EntryBrowser } from './components/EntryBrowser';
 import { Plus, Search, Trash2 } from 'lucide-react';
 import { Session, useSession } from './components/Session';
+import { useFamilySync } from './lib/familySync';
 import { snapshot } from './lib/snapshots';
 import { commit, localEntries } from './lib/outbox';
 import { familyToday, isoDate, monthDays, viewRange, weekDays } from './lib/dates';
@@ -30,8 +31,13 @@ function Board() {
   const [selectedDay, setAnchor] = useState<Date | null>(null);
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 30_000);
-    return () => window.clearInterval(timer);
+    const update = () => { if (!document.hidden) setNow(new Date()); };
+    const timer = window.setInterval(update, 30_000);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
   }, []);
   const [dialogDate, setDialogDate] = useState(new Date());
   const [editing, setEditing] = useState<Entry | null>(null);
@@ -49,7 +55,7 @@ function Board() {
   const familiesQuery = useQuery({
     ...snapshot<{ families: Family[] }>(['families', user.id], '/api/families'),
     select: (result) => result.families,
-    refetchInterval: 30_000,
+    refetchInterval: query => query.state.data?.families.length ? false : 30_000,
   });
   const families = useMemo(() => familiesQuery.data ?? [], [familiesQuery.data]);
   const family = families.find((item) => item.id === familyId) ?? families[0];
@@ -63,18 +69,18 @@ function Board() {
     if (family && family.id !== familyId) setFamilyId(family.id);
   }, [family, familyId]);
 
+  useFamilySync(user.id, family?.id, offline);
   const today = familyToday(family?.timezone || 'UTC', now);
   const anchor = selectedDay ?? today;
   // One window covers day, week and the full six-row month offline.
   const range = viewRange(anchor, 'month');
   range.to = isoDate(addDays(parseISO(range.from), 41));
-  useQuery({ ...homesQuery(user.id, family?.id), enabled: !!family && !shopping, refetchInterval: 30_000 });
+  useQuery({ ...homesQuery(user.id, family?.id), enabled: !!family && !shopping });
   const entriesQuery = useQuery({
     ...snapshot<{ entries: Entry[] }>(['entries', user.id, family?.id, range.from, range.to],
       `/api/families/${family?.id}/entries?from=${range.from}&to=${range.to}`),
     enabled: Boolean(family),
     select: (result) => result.entries,
-    refetchInterval: 30_000,
   });
   const filters = useCalendars(user.id, family?.id, family?.color);
   const entries = localEntries(entriesQuery.data ?? [], changes, family?.id ?? 0, user, range).filter(entry => !filters.hidden.includes(entry.calendarId));

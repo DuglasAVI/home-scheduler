@@ -27,7 +27,6 @@ export function useCalendars(userId?: number, familyId?: number, familyColor = '
   const query = useQuery({
     ...snapshot<{ calendars: MemberCalendar[] }>(key, path),
     enabled: Boolean(userId && familyId),
-    refetchInterval: 30_000,
   });
   const storageKey = 'scheduler:hidden:' + userId + ':' + familyId;
   const [selection, setSelection] = useState<{ key: string; hidden: number[] }>();

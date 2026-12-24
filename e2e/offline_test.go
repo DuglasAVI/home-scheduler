@@ -198,6 +198,10 @@ func TestOfflineCalendarAndShopping(t *testing.T) {
 	fillLabel(t, page, "Список покупок", "Чай, Сахар, Соль, Перец")
 	click(t, page, "Добавить в список · 4", true)
 	visible(t, page.GetByText("Не удалось обновить список. Повторить"))
+	if err := page.Locator("summary:has-text('Ждёт повторной отправки')").Click(); err != nil {
+		t.Fatal(err)
+	}
+	visible(t, page.Locator(".sync-details:has-text('HTTP 429'):has-text('автоматически')"))
 	if _, err := page.Evaluate("() => window.throttled = false"); err != nil {
 		t.Fatal(err)
 	}
@@ -334,6 +338,7 @@ func TestOfflineCalendarAndShopping(t *testing.T) {
 	if err := page.Locator("summary").First().Click(); err != nil {
 		t.Fatal(err)
 	}
+	visible(t, page.Locator(".sync-details:has-text('HTTP 409'):has-text('Изменение карточки')"))
 	click(t, page, "Убрать из очереди")
 	click(t, page, "Выйти")
 	visible(t, page.Locator("input[name=password]"))

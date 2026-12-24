@@ -9,9 +9,9 @@ import (
 	"github.com/DuglasAVI/home-scheduler/internal/auth"
 )
 
-// An invalidation stream, never an alternate way to read a shopping list.
+// Invalidation hints only. Clients always read data through the regular API.
 // Revalidate the original cookie and membership before each signal.
-func (s *Server) shoppingEvents(w http.ResponseWriter, r *http.Request, user auth.User) {
+func (s *Server) familyEvents(w http.ResponseWriter, r *http.Request, user auth.User) {
 	family, ok := s.familyAccess(w, r, user)
 	if !ok {
 		return
@@ -25,7 +25,8 @@ func (s *Server) shoppingEvents(w http.ResponseWriter, r *http.Request, user aut
 		return
 	}
 	hash := auth.TokenHash(cookie.Value)
-	changes, unsubscribe := s.store.SubscribeShopping(family, user.ID)
+	legacy := r.Pattern == "GET /api/families/{familyID}/homes/events"
+	changes, unsubscribe := s.store.SubscribeFamily(family, user.ID, legacy)
 	if changes == nil {
 		writeError(w, http.StatusTooManyRequests, "Список обновится автоматически")
 		return
@@ -53,14 +54,21 @@ func (s *Server) shoppingEvents(w http.ResponseWriter, r *http.Request, user aut
 		select {
 		case <-r.Context().Done():
 			return
-		case _, ok := <-changes:
+		case scope, ok := <-changes:
 			if !ok {
 				return
 			}
-			message = "event: shopping\ndata: refresh\n\n"
+			if legacy {
+				message = "event: shopping\ndata: refresh\n\n"
+			} else {
+				message = "event: change\ndata: " + string(scope) + "\n\n"
+			}
 		case <-ticker.C:
+			if !legacy {
+				message = "event: pulse\ndata: ok\n\n"
+			}
 		}
-		if !s.store.ShoppingAccess(r.Context(), family, user.ID, hash) || !write(message) {
+		if !s.store.StreamAccess(r.Context(), family, user.ID, hash) || !write(message) {
 			return
 		}
 	}

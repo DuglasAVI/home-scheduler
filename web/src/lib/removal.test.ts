@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
-import { flush, localHomes, pending, queuePurchases, removePurchase, requestFor, undoRemoval } from './outbox';
+import { commit, flush, localHomes, pending, queuePurchases, removePurchase, requestFor, undoRemoval } from './outbox';
 
 const user = { id: 8, username: 'test' };
 const item = { id: 11, version: 3, title: 'Хлеб', categoryId: 0, planned: false, author: 'test' };
@@ -8,7 +8,7 @@ const home = { id: 3, name: 'Дом', main: true, archived: false, items: [item]
 const preview = () => localHomes([home], pending(user.id), 7, user)[0];
 const send = () => flush(new QueryClient(), user.id, () => true);
 
-describe('shopping removal', () => {
+describe('shopping outbox', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     const data: Record<string, string> = Object.create(null);
@@ -24,6 +24,26 @@ describe('shopping removal', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('keeps the original create and retry key if diagnostics exceed the storage quota', async () => {
+    const save = localStorage.setItem.bind(localStorage);
+    localStorage.setItem = (key, value) => {
+      if (JSON.parse(value).failure) throw new DOMException('Full', 'QuotaExceededError');
+      save(key, value);
+    };
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 429 }));
+    await commit(new QueryClient(), 8, {
+      kind: 'homes', family: 7, home: 3, id: 0, version: 1, title: 'Хлеб',
+      input: { title: 'Хлеб', categoryId: 0, planned: false },
+    }, false);
+    expect(pending(8)).toHaveLength(1);
+    expect(window.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'scheduler:storage-full' }));
+    expect(window.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'scheduler:queue' }));
+    const key = pending(8)[0].key;
+    await send();
+    expect(vi.mocked(fetch).mock.calls.map(([, opts]) => new Headers(opts?.headers).get('Idempotency-Key'))).toEqual([key, key]);
+    expect(pending(8)).toHaveLength(0);
   });
 
   it('hides an item immediately and allows undo until the deadline even during sync', async () => {

@@ -68,6 +68,8 @@ input[type='checkbox'] { width: 22px; min-height: 22px; accent-color: var(--bran
 .sync-status { background: #fff3cc; color: #564011; padding: 6px 16px; font-size: 14px; overflow-wrap: anywhere; }
 .sync-status > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 12px; }
 .sync-status details { margin: 6px auto; max-width: 760px; white-space: pre-wrap; }
+.sync-details { margin: 8px 0; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--primitive-paper); }
+.sync-details small { color: var(--muted); font-size: 13px; }
 .sync-status summary { cursor: pointer; font-weight: 700; }
 .app-shell.bg-cream { background: var(--surface); }
 .app-shell.bg-sage { background: var(--brand); }
