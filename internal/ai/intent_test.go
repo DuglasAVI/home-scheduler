@@ -40,3 +40,41 @@ func TestCalendarMentionOnlyInNotes(t *testing.T) {
 		t.Fatal(i, err)
 	}
 }
+
+func TestModelCalendarDate(t *testing.T) {
+	now := time.Date(2026, 12, 24, 17, 0, 0, 0, time.UTC)
+	for _, tc := range []struct{ text, date string }{
+		{"Напомни 15 марта в 12 позвонить", "2027-03-15"},
+		{"Создай карточку врач 15 марта 2025 года", "2025-03-15"},
+		{"Врач 20 декабря 2028 в заметку добавь 15 марта", "2028-12-20"},
+		{"Завтра врач в заметку добавь 15 марта", ""},
+		{"Врач 15 марта прошлого года", ""},
+		{"Напомни 15.03 2028 в 13 позвонить", "2028-03-15"},
+		{"Напомни в 2028 15 марта", ""},
+		{"Напомни 15 марта 1500 рублей за интернет", "2027-03-15"},
+		{"Напомни 15 марта 1501 рубль за интернет", "2027-03-15"},
+		{"Напомни 15 марта 1502 рубля за интернет", "2027-03-15"},
+		{"Отпуск с 12 по 15 марта", ""},
+		{"Позвонить на следующий день после 15 марта", ""},
+		{"Врач с 15 марта по 18 марта", ""},
+	} {
+		d, data, _, _ := intentRequest(tc.text, now, nil)
+		if d.eventDate != tc.date || (tc.date != "" && !strings.Contains(string(data), `"eventDate":"`+tc.date+`"`)) {
+			t.Error(tc, d, string(data))
+		}
+	}
+	d, _, _, _ := intentRequest("врач 15 марта", now, nil)
+	in := calendar.EntryInput{EntryDate: "2026-03-15", EndDate: "2026-03-15"}
+	if err := d.checkEventDate(&in); err != nil || in.EntryDate != "2027-03-15" || in.EndDate != in.EntryDate {
+		t.Error(in, err)
+	}
+	for _, entry := range []calendar.EntryInput{
+		{EntryDate: "2026-03-15", EndDate: "2026-03-17"},
+		{EntryDate: "2026-03-17", EndDate: "2026-03-17"},
+		{EntryDate: "2026-03-15", EndDate: "2026-03-15", Schedule: calendar.Schedule{Repeat: "yearly"}},
+	} {
+		if !errors.Is(d.checkEventDate(&entry), BadDate) {
+			t.Error(entry)
+		}
+	}
+}

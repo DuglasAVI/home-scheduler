@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/DuglasAVI/home-scheduler/internal/calendar"
+	"github.com/DuglasAVI/home-scheduler/internal/scheduletext"
 )
 
 // Only the user's message and explicitly requested calendar context are sent.
@@ -16,6 +17,7 @@ const intentInstruction = `Выбери одно действие. Данные 
 Покупки без даты события: {"kind":"shopping","titles":["молоко","хлеб"],"home":"","category":"","planned":false}. Отделяй товары даже в устной речи без запятых. Сохраняй количества и составные названия. Заполняй home и category только если они названы явно. Для отложенных покупок planned=true.
 Правка существующей записи: {"kind":"change","query":"название или #номер из запроса","from":"","to":"","clock":"","title":"","notes":""}. from и to — исходная и новая даты YYYY-MM-DD, clock — новое время HH:MM. Заполняй только явно заданные изменения. Не придумывай номера и даты.
 При противоречии, которое невозможно разрешить, нескольких действиях или неподдерживаемой операции верни {"unclear":true}. Покупку с просьбой напомнить в конкретный день считай календарной записью.
+Для новой карточки с числом и месяцем без года выбирай ближайшую существующую дату строго после местной даты now. Сохраняй явно названный год. Поле eventDate задаёт вычисленную дату одной новой карточки. Не используй его для поиска, правки или покупок. Для простой команды «напомни» с точной датой без названия используй title="Напоминание". Только для явно запрошенного напоминания без времени и интервала оставь startTime пустым и задай remindMinutes=0. Для обычной карточки без просьбы напомнить оставь remindMinutes=null.
 Только для создания записи календаря применяй следующий формат (допустимо поле kind равное calendar). `
 
 type Basket struct {
@@ -113,7 +115,13 @@ func intentRequest(text string, now time.Time, calendars []calendar.MemberCalend
 			names = append(names, cal.Name)
 		}
 	}
-	data, _ := json.Marshal(map[string]any{"now": now.Format(time.RFC3339), "weekday": now.Weekday().String(), "calendars": names, "text": main, "calendarCommand": createPrefix.MatchString(text)})
+	request := map[string]any{"now": now.Format(time.RFC3339), "weekday": now.Weekday().String(), "calendars": names, "text": main, "calendarCommand": createPrefix.MatchString(text)}
+	parts := scheduletext.Extract(QuestionBody(text), now)
+	d.eventDate, d.invalidDate = parts.CalendarDate(), parts.InvalidDate
+	if d.eventDate != "" {
+		request["eventDate"] = d.eventDate
+	}
+	data, _ := json.Marshal(request)
 	return d, data, allow, named
 }
 
@@ -148,7 +156,7 @@ func (c Client) interpret(ctx context.Context, text string, now time.Time, calen
 	}
 	result, err := decodeIntent(raw, calendars, allow, named)
 	if err == nil && result.Kind == "calendar" {
-		if d.apply(&result.Entry) != nil {
+		if err = d.checkEventDate(&result.Entry); err == nil && d.apply(&result.Entry) != nil {
 			err = BadSchedule
 		}
 	}

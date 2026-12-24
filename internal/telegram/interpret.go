@@ -37,6 +37,13 @@ func (w *Worker) modelPlan(ctx context.Context, r request, fallback plan, tg, bi
 		}
 	}
 	if err == nil {
+		// Voice still requires a validated model response. For an explicit
+		// all-day reminder use the same defaults as its typed equivalent.
+		if seconds > 0 && intent.Kind == "calendar" {
+			if local, ok := datedRule(r); ok && local.Entry.RemindMinutes != nil && local.Entry.StartTime == "" {
+				intent = local
+			}
+		}
 		p := w.resolve(ctx, r, intent)
 		outcome := "draft"
 		if p.ambiguous {

@@ -130,14 +130,22 @@ func datedRule(r request) (ai.Intent, bool) {
 		return ai.Intent{}, false
 	}
 	parts, reminder := scheduleParts(r.text, r.now)
-	if !parts.Complete() || complexTitle(parts.Title) || (parts.Time == "" && ai.BookingAction(parts.Title)) {
+	// A concrete date alone is enough for "напомни 15 марта".
+	// Keep the generated label out of command detection.
+	datedReminder := reminder && parts.CalendarDate() != ""
+	if datedReminder && parts.Title == "" {
+		parts.Title = "Напоминание"
+	} else if complexTitle(parts.Title) {
+		return ai.Intent{}, false
+	}
+	if !parts.Complete() || (parts.Time == "" && ai.BookingAction(parts.Title)) {
 		return ai.Intent{}, false
 	}
 	in := calendar.EntryInput{Title: parts.Title, EntryDate: parts.Date, StartTime: parts.Time}
 	if reminder {
-		// Only a single, explicit start time can imply a zero-minute offset.
-		// Relative reminders and all-day reminders need interpretation.
-		if parts.Time == "" {
+		// All-day reminders on a concrete date use the existing 09:00
+		// family-local default. Other untimed commands still need interpretation.
+		if parts.Time == "" && !datedReminder {
 			return ai.Intent{}, false
 		}
 		in.RemindMinutes = new(int)

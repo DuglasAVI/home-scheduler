@@ -142,9 +142,13 @@ func TestSchedulePipeline(t *testing.T) {
 	if calls != 0 || !strings.Contains(hour.Text, "26.12.2026 в 13:00") || !strings.Contains(allDay.Text, "25.12.2026 · весь день") || !strings.Contains(allDay.Text, "Без напоминания") || !strings.Contains(reminder.Text, "Напомнить в момент события") || !strings.Contains(reminder.Text, "26.12.2026 в 13:30") {
 		t.Fatal(hour, allDay, reminder, calls)
 	}
+	march := run(12, "напомни 15 марта", false)
+	if calls != 0 || !strings.Contains(march.Text, "📅 Напоминание") || !strings.Contains(march.Text, "15.03.2027 · весь день") || !strings.Contains(march.Text, "15.03.2027 в 09:00") {
+		t.Fatal(march, calls)
+	}
 	var localCount int
 	must(db.DB().QueryRow("SELECT count(*) FROM ai_usage WHERE telegram_id=$1 AND local_command", tg).Scan(&localCount))
-	if localCount != 4 {
+	if localCount != 5 {
 		t.Fatal(localCount)
 	}
 	corrected := run(2, "", true, bad, good)
@@ -166,6 +170,7 @@ func TestSchedulePipeline(t *testing.T) {
 		day, clock string
 		remind     bool
 	}{
+		{march, "2027-03-15", "", true},
 		{local, "2026-12-26", "13:30", false},
 		{hour, "2026-12-26", "13:00", false},
 		{allDay, "2026-12-25", "", false},
@@ -204,6 +209,10 @@ func TestSchedulePipeline(t *testing.T) {
 	if calls != 7 || len(invalid.Markup.Keys) != 0 || !strings.Contains(invalid.Text, "Во сколько") {
 		t.Fatal(invalid)
 	}
+	// Check deduplication before later calls exhaust the per-minute quota.
+	if err = db.ReserveAI(ctx, tg, correctionID(6), 0); !errors.Is(err, store.ErrDuplicate) {
+		t.Fatal("retry not protected", err)
+	}
 	transcript = "Завтра в 15:00 врач, напомни за 8 дней"
 	localLimit := run(7, transcript, false)
 	if calls != 7 || !strings.Contains(localLimit.Text, "7 дней") || len(localLimit.Markup.Keys) != 0 {
@@ -212,6 +221,27 @@ func TestSchedulePipeline(t *testing.T) {
 	voiceLimit := run(8, "", true, good)
 	if calls != 8 || speech != 2 || !strings.Contains(voiceLimit.Text, "7 дней") || len(voiceLimit.Markup.Keys) != 0 {
 		t.Fatal("unexpected repeat for reminder limit", voiceLimit, calls, speech)
+	}
+	transcript = "Напомни 15 марта"
+	marchVoice := run(13, "", true, `{"title":"Напоминание","entryDate":"2026-03-15"}`)
+	if calls != 9 || speech != 3 || marchVoice.Text != march.Text || len(marchVoice.Markup.Keys) == 0 {
+		t.Fatal(marchVoice, calls, speech)
+	}
+	token := strings.TrimPrefix(marchVoice.Markup.Keys[0][0].Data, "note:save:")
+	entry, err := db.FinishDraft(ctx, tg, token, true)
+	must(err)
+	if entry.EntryDate != "2027-03-15" || entry.EndDate != entry.EntryDate || entry.RemindMinutes == nil || *entry.RemindMinutes != 0 {
+		t.Fatal(entry)
+	}
+	withNote := run(14, "Создай карточку врач 15 марта в 14, в заметку добавь анализы 16 марта", false, `{"title":"Врач","entryDate":"2026-03-15","startTime":"14:00"}`)
+	if calls != 10 || !strings.Contains(withNote.Text, "15.03.2027 в 14:00") || len(withNote.Markup.Keys) == 0 {
+		t.Fatal(withNote, calls)
+	}
+	token = strings.TrimPrefix(withNote.Markup.Keys[0][0].Data, "note:save:")
+	entry, err = db.FinishDraft(ctx, tg, token, true)
+	must(err)
+	if entry.EntryDate != "2027-03-15" || entry.EndDate != entry.EntryDate || entry.Notes != "анализы 16 марта" || entry.StartTime != "14:00" {
+		t.Fatal(entry)
 	}
 	for _, secret := range []string{"RejectedSecret", "PrivateTitle", "PrivateMessage", "PrivateFamily", "PrivateSpeech", "ProviderSecret", "713951", "стуль"} {
 		if strings.Contains(logs.String(), secret) {
@@ -226,8 +256,5 @@ func TestSchedulePipeline(t *testing.T) {
 	must(db.DB().QueryRow("SELECT count(*) FROM ai_drafts").Scan(&num))
 	if num != 0 {
 		t.Fatal("unexpected drafts")
-	}
-	if err = db.ReserveAI(ctx, tg, correctionID(6), 0); !errors.Is(err, store.ErrDuplicate) {
-		t.Fatal("retry not protected", err)
 	}
 }

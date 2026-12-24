@@ -17,6 +17,8 @@ func question(r request, reason ai.Problem) plan {
 		return answer("За сколько времени напомнить? Можно выбрать до 7 дней до события. Пришлите команду целиком с новым интервалом.")
 	case cancellation(p.Title):
 		return answer("Удаление и отмена событий через бота пока недоступны. Откройте запись в календаре на сайте.")
+	case p.InvalidDate:
+		return answer("Такой даты в календаре нет. Уточните число, месяц и при необходимости год.")
 	case p.MultipleDays || p.MultipleTimes:
 		return answer("Какую дату и время выбрать? Для каждого события пришлите отдельное сообщение." + example)
 	case p.InvalidTime || reason == ai.BadTime:

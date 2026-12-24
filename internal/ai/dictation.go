@@ -86,6 +86,8 @@ func splitBooking(main string) (string, string) {
 
 type dictation struct {
 	text, notes string
+	eventDate   string
+	invalidDate bool
 	minutes     *int
 }
 
@@ -159,6 +161,23 @@ func ReminderTooEarly(text string, now time.Time) bool {
 	}
 	d, err := splitDictation(text, now)
 	return err == nil && d.reminderTooEarly()
+}
+
+// The model can infer an earlier year even if both day and month are
+// correct. Only repair a single-day creation. Never shift ranges, series
+// boundaries or an edit of an existing entry.
+func (d dictation) checkEventDate(in *calendar.EntryInput) error {
+	if d.invalidDate {
+		return ErrUnclear
+	}
+	if d.eventDate == "" || d.eventDate == in.EntryDate {
+		return nil
+	}
+	if in.EndDate != in.EntryDate || in.Until != "" || (in.Repeat != "" && in.Repeat != "none") || len(in.EntryDate) != len(time.DateOnly) || in.EntryDate[4:] != d.eventDate[4:] {
+		return BadDate
+	}
+	in.EntryDate, in.EndDate = d.eventDate, d.eventDate
+	return nil
 }
 
 func (d dictation) apply(in *calendar.EntryInput) error {
