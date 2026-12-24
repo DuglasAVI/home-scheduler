@@ -130,9 +130,22 @@ func TestSchedulePipeline(t *testing.T) {
 		}
 		return <-sent
 	}
-	local := run(1, "забрать стуль из озона в городе в субботу в 13-30", false)
+	local := run(1, "забрать стулья из озона в городе в субботу в 13-30", false)
 	if calls != 0 || !strings.Contains(local.Text, "суббота, 26.12.2026 в 13:30") || !strings.Contains(local.Text, "Правильно понял?") || len(local.Markup.Keys) == 0 {
 		t.Fatal(local)
+	}
+	// Keep the other three real phrasing patterns on the free path, even
+	// with no provider call available. Confirm each only after checking the preview.
+	hour := run(9, "забрать стулья из озона в субботу в 13", false)
+	allDay := run(10, "тест завтра", false)
+	reminder := run(11, "напоминание забрать стулья из озона в субботу в 13.30", false)
+	if calls != 0 || !strings.Contains(hour.Text, "26.12.2026 в 13:00") || !strings.Contains(allDay.Text, "25.12.2026 · весь день") || !strings.Contains(allDay.Text, "Без напоминания") || !strings.Contains(reminder.Text, "Напомнить в момент события") || !strings.Contains(reminder.Text, "26.12.2026 в 13:30") {
+		t.Fatal(hour, allDay, reminder, calls)
+	}
+	var localCount int
+	must(db.DB().QueryRow("SELECT count(*) FROM ai_usage WHERE telegram_id=$1 AND local_command", tg).Scan(&localCount))
+	if localCount != 4 {
+		t.Fatal(localCount)
 	}
 	corrected := run(2, "", true, bad, good)
 	if calls != 2 || speech != 1 || !strings.Contains(corrected.Text, "PrivateTitle") || !strings.Contains(corrected.Text, "13:30") || len(corrected.Markup.Keys) == 0 {
@@ -148,11 +161,25 @@ func TestSchedulePipeline(t *testing.T) {
 	if num != 0 {
 		t.Fatal("saved before confirmation")
 	}
-	for _, s := range []reply{local, corrected} {
+	for _, expected := range []struct {
+		preview    reply
+		day, clock string
+		remind     bool
+	}{
+		{local, "2026-12-26", "13:30", false},
+		{hour, "2026-12-26", "13:00", false},
+		{allDay, "2026-12-25", "", false},
+		{reminder, "2026-12-26", "13:30", true},
+		{corrected, "2026-12-26", "13:30", false},
+	} {
+		s := expected.preview
+		if len(s.Markup.Keys) == 0 || len(s.Markup.Keys[0]) == 0 {
+			t.Fatal("missing confirmation", s)
+		}
 		token := strings.TrimPrefix(s.Markup.Keys[0][0].Data, "note:save:")
 		e, err := db.FinishDraft(ctx, tg, token, true)
 		must(err)
-		if e.EntryDate != "2026-12-26" || e.StartTime != "13:30" {
+		if e.EntryDate != expected.day || e.StartTime != expected.clock || (e.RemindMinutes != nil) != expected.remind || e.RemindMinutes != nil && *e.RemindMinutes != 0 {
 			t.Fatal(e)
 		}
 		if _, err = db.FinishDraft(ctx, tg, token, true); !errors.Is(err, sql.ErrNoRows) {

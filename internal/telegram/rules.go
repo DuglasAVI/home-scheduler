@@ -114,17 +114,34 @@ func bookingRule(r request) (ai.Intent, bool) {
 	return ai.Intent{Kind: "calendar", Entry: in}, ok
 }
 
+// Use the same command boundaries for local drafts and clarification.
+func scheduleParts(text string, now time.Time) (scheduletext.Parts, bool) {
+	if prefix := reminderCommand.FindString(text); prefix != "" {
+		return scheduletext.Extract(text[len(prefix):], now), true
+	}
+	body, reminder := ai.Creation(text)
+	return scheduletext.Extract(body, now), reminder
+}
+
 // Local scheduling only handles a single task. Named calendars, notes,
 // recurrence and compound commands require the full interpreter.
 func datedRule(r request) (ai.Intent, bool) {
-	if strings.ContainsAny(r.text, "\r\n;") || changeCommand.MatchString(r.text) || buyCommand.MatchString(r.text) {
+	if strings.ContainsAny(r.text, "\r\n;?") || changeCommand.MatchString(r.text) || buyCommand.MatchString(r.text) {
 		return ai.Intent{}, false
 	}
-	parts := scheduletext.Extract(ai.CreationBody(r.text), r.now)
-	if !parts.Complete() || complexTitle(parts.Title) {
+	parts, reminder := scheduleParts(r.text, r.now)
+	if !parts.Complete() || complexTitle(parts.Title) || (parts.Time == "" && ai.BookingAction(parts.Title)) {
 		return ai.Intent{}, false
 	}
 	in := calendar.EntryInput{Title: parts.Title, EntryDate: parts.Date, StartTime: parts.Time}
+	if reminder {
+		// Only a single, explicit start time can imply a zero-minute offset.
+		// Relative reminders and all-day reminders need interpretation.
+		if parts.Time == "" {
+			return ai.Intent{}, false
+		}
+		in.RemindMinutes = new(int)
+	}
 	if calendar.ValidateEntry(&in) != nil {
 		return ai.Intent{}, false
 	}
@@ -146,7 +163,7 @@ func cancellation(title string) bool {
 }
 
 func complexTitle(title string) bool {
-	if cancellation(title) || strings.ContainsAny(title, ",;:") || containsCommand(title) || hourHint.MatchString(title) {
+	if scheduleQuery.MatchString(title) || cancellation(title) || strings.ContainsAny(title, ",;:") || containsCommand(title) || hourHint.MatchString(title) {
 		return true
 	}
 	for _, word := range strings.Fields(strings.ToLower(title)) {

@@ -35,19 +35,16 @@ var (
 	bookingDay       = regexp.MustCompile(`(?i)` + separator + `(?:на|во?)\s+((?:` + weekdayName + `)(?:\s+(?:следующей|этой) недели)?(?:\s+в\s+\d{1,2}(?::\d{2})?(?:\s+(?:утра|вечера|дня))?)?)[\s,.!?]*$`)
 )
 
-// CreationBody strips only explicit creation instructions. An instruction
-// to set a reminder needs its own scheduling semantics.
-func CreationBody(text string) string {
+// Creation separates an explicit calendar instruction from its contents.
+// The caller must preserve reminder semantics when stripping the prefix.
+func Creation(text string) (body string, reminder bool) {
 	prefix := createPrefix.FindString(text)
-	if strings.Contains(strings.ToLower(prefix), "напомин") {
-		return text
-	}
-	return text[len(prefix):]
+	return text[len(prefix):], strings.Contains(strings.ToLower(prefix), "напомин")
 }
 
 // QuestionBody excludes literal note contents from suggested dates and times.
 func QuestionBody(text string) string {
-	return CreationBody(notesMarker.Split(text, 2)[0])
+	return notesMarker.Split(text, 2)[0]
 }
 
 // HasCalendarCommand lets the bot recognize explicit dictation instructions
@@ -55,6 +52,10 @@ func QuestionBody(text string) string {
 func HasCalendarCommand(text string) bool {
 	return createPrefix.MatchString(text) || notesMarker.MatchString(text) || reminderMarker.MatchString(text)
 }
+
+// BookingAction keeps appointment requests with the booking parser, which
+// can distinguish the task date from the appointment in the notes.
+func BookingAction(text string) bool { return bookingVerb.MatchString(text) }
 
 // Only infer a second date when the card already has its own date and
 // the appointment ends with a single weekday, optionally followed by a clock.

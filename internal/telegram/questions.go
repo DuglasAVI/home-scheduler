@@ -5,13 +5,12 @@ import (
 	"time"
 
 	"github.com/DuglasAVI/home-scheduler/internal/ai"
-	"github.com/DuglasAVI/home-scheduler/internal/scheduletext"
 )
 
 // Questions never create a draft from partial or unvalidated model output.
 // Give a complete example because each new Telegram message is independent.
 func question(r request, reason ai.Problem) plan {
-	p := scheduletext.Extract(ai.QuestionBody(r.text), r.now)
+	p, reminder := scheduleParts(ai.QuestionBody(r.text), r.now)
 	const example = " Пришлите одной фразой, например «Завтра в 13:30 забрать заказ»."
 	switch {
 	case reason == ai.ReminderLimit:
@@ -34,6 +33,8 @@ func question(r request, reason ai.Problem) plan {
 		return answer(fmt.Sprintf("На какой день запланировать событие в %s? Повторите сообщение с датой.", p.Time))
 	case p.Date != "" && p.Title == "":
 		return answer("Что нужно сделать? Добавьте название события к дате и времени." + example)
+	case reminder && p.Time == "":
+		return answer("На какое время поставить напоминание? Пришлите команду целиком, например «Напомни завтра в 13 позвонить».")
 	case p.Date != "" && p.Time == "":
 		return answer("На какое время запланировать событие или оставить его на весь день? Повторите сообщение с уточнением.")
 	case p.Date != "" && p.Time != "":

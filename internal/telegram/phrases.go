@@ -55,6 +55,17 @@ forms:
 
 func (p phrases) MatchString(text string) bool { return p.FindString(text) != "" }
 
+// A question about the schedule or a recurrence request is not a new
+// single event. Check after removing dates so both word orders work.
+var scheduleQuery = vocabulary([]string{
+	"что", "когда", "где", "какие", "покажи", "покажите", "список", "планы",
+	"повтор", "повторять", "повтори", "повторяй",
+})
+
+var reminderCommand = vocabulary([]string{
+	"напоминание", "напомни", "напомни мне", "напомните", "напомните мне",
+})
+
 var buyCommand = shoppingPhrases()
 
 func shoppingPhrases() phrases {

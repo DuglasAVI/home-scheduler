@@ -50,3 +50,20 @@ func TestDateBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestWholeHourAndAllDay(t *testing.T) {
+	for phrase, want := range map[string]string{
+		"тест завтра в 13": "13:00", "В 7 завтра тест": "07:00", "завтра в 00 тест": "00:00", "тест в 23 завтра": "23:00",
+		"завтра в 13 30 тест": "13:30", "тест завтра": "", "тест 25.12.2026": "",
+	} {
+		got := Extract(phrase, thursday)
+		if !got.Complete() || got.Time != want || got.Title != "тест" || got.Date != "2026-12-25" {
+			t.Error(phrase, got)
+		}
+	}
+	for _, s := range []string{"завтра", "тест завтра в 25", "тест завтра 13", "тест завтра в 13 5", "завтра в 9.5 тест", "в 9 или в 10 завтра тест", "в 9 вечера завтра тест", "заказ в 3 раза завтра", "в 1 кг завтра тест", "завтра в 13,30 тест", "Завтра в 13:60 тест", "завтра в 13 91 тест", "завтра в 13 в 14 тест"} {
+		if got := Extract(s, thursday); got.Complete() {
+			t.Error(s, got)
+		}
+	}
+}
